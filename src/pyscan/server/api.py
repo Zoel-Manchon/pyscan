@@ -29,7 +29,7 @@ from pyscan import __version__
 from pyscan.adapters.output.siem import Format
 from pyscan.server.captures import PROTOCOL_CHOICES, PacketFilter
 from pyscan.server.engine import Engine, alert_json
-from pyscan.server.errors import ConsoleError, EngineError, NotFound
+from pyscan.server.errors import ConfirmationRequired, ConsoleError, EngineError, NotFound
 from pyscan.server.security import (
     SUBPROTOCOL,
     Guard,
@@ -211,7 +211,10 @@ def build_app(engine: Engine, auth: TokenAuthenticator) -> FastAPI:
 
     @app.exception_handler(ConsoleError)
     async def console_error(_request: Request, exc: ConsoleError) -> JSONResponse:
-        return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+        body: dict[str, Any] = {"detail": str(exc)}
+        if isinstance(exc, ConfirmationRequired):
+            body["plan"] = exc.plan
+        return JSONResponse(body, status_code=exc.status)
 
     # -- the page -----------------------------------------------------------
     @app.get("/auth", include_in_schema=False)

@@ -178,11 +178,25 @@ def test_the_websocket_needs_the_token_and_the_right_origin(client: TestClient, 
 # transmitting: consent first, and a record
 # ---------------------------------------------------------------------------
 def test_a_scan_is_refused_until_it_is_confirmed(client: TestClient) -> None:
-    response = client.post("/api/v1/scans", json={"target": "127.0.0.1", "ports": "80"})
+    response = client.post("/api/v1/scans", json={"target": "127.0.0.1", "ports": "80,502", "retries": 1})
     assert response.status_code == 428
     assert "confirm" in response.json()["detail"]
+    # The refusal says what would be sent, for the console to put to the operator.
+    plan = response.json()["plan"]
+    assert plan["what"] == "scan" and plan["targets"] == "127.0.0.1" and plan["addresses"] == 1
+    assert plan["ports"] == 2 and plan["most_probes"] == 4
+    assert plan["ot"] is True and plan["ot_ports"] == [502]
     assert client.get("/api/v1/runs").json() == []
     assert client.get("/api/v1/audit").json() == []
+
+
+def test_a_sweep_plan_counts_the_addresses(client: TestClient) -> None:
+    response = client.post("/api/v1/sweeps", json={"network": "10.0.0.0/29", "ports": "22,80", "technique": "modbus"})
+    assert response.status_code == 428
+    plan = response.json()["plan"]
+    assert plan["what"] == "sweep" and plan["addresses"] == 6 and plan["ports"] == 2
+    assert plan["ot"] is True and plan["ot_ports"] == [] and plan["discovery"] is True
+    assert client.get("/api/v1/runs").json() == []
 
 
 def test_a_confirmed_scan_runs_and_is_audited(client: TestClient, tcp_server: tuple[str, int]) -> None:
@@ -224,9 +238,11 @@ def test_bad_scan_input_fails_early_in_one_sentence(client: TestClient) -> None:
 
 def test_a_confirmed_sweep_builds_the_inventory(client: TestClient, tcp_server: tuple[str, int]) -> None:
     host, port = tcp_server
+    # Two addresses, one listening. Without discovery, only an open port proves a host is there.
+    network = f"{host}/30"
     started = client.post(
         "/api/v1/sweeps",
-        json={"network": host, "ports": str(port), "discovery": False, "confirmed": True, "timeout": 0.5},
+        json={"network": network, "ports": str(port), "discovery": False, "confirmed": True, "timeout": 0.5},
     )
     assert started.status_code == 201, started.text
     run = wait_for_run(client, started.json()["id"])

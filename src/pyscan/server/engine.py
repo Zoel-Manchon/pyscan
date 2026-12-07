@@ -41,7 +41,7 @@ from pyscan.application.scan_service import ScanService
 from pyscan.application.sweep_service import SweepService
 from pyscan.domain import ot_traffic
 from pyscan.domain.models import PortResult, PortState, ScanReport, ScanTarget
-from pyscan.domain.ot_detect import Alert, Baseline, Detector, Severity
+from pyscan.domain.ot_detect import OT_PORTS, Alert, Baseline, Detector, Severity
 from pyscan.domain.packet import decode
 from pyscan.domain.port_spec import parse_port_spec
 from pyscan.domain.ports import HostDiscovery, ScanStrategy
@@ -80,6 +80,7 @@ TECHNIQUES: dict[str, str] = {
     "s7comm": "Connects to Siemens S7comm and reads the module identification.",
 }
 OT_TECHNIQUES = frozenset({"modbus", "iec104", "s7comm"})
+OT_PORT_NUMBERS = frozenset(OT_PORTS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -580,9 +581,28 @@ class Engine:
             raise EngineError(_sentence(str(exc))) from exc
 
     @staticmethod
-    def _require_confirmation(confirmed: bool, what: str) -> None:
+    def _require_confirmation(confirmed: bool, plan: dict[str, Any]) -> None:
         if not confirmed:
-            raise ConfirmationRequired(f"A {what} sends packets: confirm it in the console before it starts.")
+            raise ConfirmationRequired(
+                f"A {plan['what']} sends packets: confirm it in the console before it starts.", plan
+            )
+
+    @staticmethod
+    def _plan(what: str, targets: str, addresses: int, ports: tuple[int, ...], technique: str,
+              max_rate: float | None, retries: int, **extra: Any) -> dict[str, Any]:
+        """What a scan or sweep would put on the wire, for the operator to confirm."""
+        return {
+            "what": what,
+            "targets": targets,
+            "addresses": addresses,
+            "ports": len(ports),
+            "technique": technique,
+            "ot": technique in OT_TECHNIQUES or bool(OT_PORT_NUMBERS.intersection(ports)),
+            "ot_ports": sorted(OT_PORT_NUMBERS.intersection(ports)),
+            "max_rate": max_rate,
+            "most_probes": addresses * len(ports) * (retries + 1),
+            **extra,
+        }
 
     def start_scan(
         self,
@@ -606,7 +626,7 @@ class Engine:
             raise EngineError(f"{target} is a range of {len(hosts)} addresses: use Sweep for ranges.")
         port_list = self._ports(ports, top)
         strategy = self._strategy(technique, banners)
-        self._require_confirmation(confirmed, "scan")
+        self._require_confirmation(confirmed, self._plan("scan", target, 1, port_list, technique, max_rate, retries))
         params = {"target": target, "ports": f"top {top}" if top else ports, "port_count": len(port_list),
                   "technique": technique, "max_rate": max_rate, "timeout": timeout, "retries": retries,
                   "banners": banners}
@@ -649,7 +669,8 @@ class Engine:
             raise EngineError(_sentence(str(exc))) from exc
         port_list = self._ports(ports, None)
         strategy = self._strategy(technique, True)
-        self._require_confirmation(confirmed, "sweep")
+        self._require_confirmation(confirmed, self._plan(
+            "sweep", network, len(candidates), port_list, technique, max_rate, retries, discovery=discovery))
         params = {"network": network, "candidates": len(candidates), "ports": ports, "port_count": len(port_list),
                   "technique": technique, "discovery": discovery, "max_rate": max_rate, "timeout": timeout,
                   "retries": retries}
@@ -681,14 +702,20 @@ class Engine:
                 network, timeout=timeout, discover=discovery, max_rate=max_rate, retries=retries))
             if report is None:
                 return {**state, "candidates": len(candidates)}
-            saved = self._save_scan(job.run_id, report.hosts, "sweep")
+            saved = self._save_scan(job.run_id, report.hosts, "sweep", answered=discovery)
             return saved | {"candidates": report.total_candidates, "up": report.up_count,
                             "duration_s": report.duration_s}
 
         return self._start("sweep", actor, params, work, audit=("sweep.start", network))
 
-    def _save_scan(self, run_id: int, reports: list[ScanReport], seen_by: str) -> dict[str, Any]:
-        """Keep the answers worth keeping, and learn the hosts that gave them."""
+    def _save_scan(
+        self, run_id: int, reports: list[ScanReport], seen_by: str, *, answered: bool = False
+    ) -> dict[str, Any]:
+        """Keep the answers worth keeping, and learn the hosts that gave them.
+
+        `answered`: every host in `reports` answered discovery, so it is real
+        even with no port open. Without discovery, only an open port proves it.
+        """
         kept: list[Row] = []
         states: Counter[str] = Counter()
         open_count = 0
@@ -712,7 +739,7 @@ class Engine:
                         services[str(port.port)] = label
                     if port.service in ("modbus", "iec104", "s7comm"):
                         protocols.add(port.service)
-            if open_ports or seen_by == "sweep":
+            if open_ports or answered:
                 self.store.see_asset(host.ip or host.host, seen_by, open_ports=open_ports, services=services,
                                      protocols=protocols)
         self.store.add_scan_results(run_id, kept)

@@ -7,6 +7,8 @@ never mapped to these, so a bug still surfaces as a bug.
 
 from __future__ import annotations
 
+from typing import Any
+
 
 class ConsoleError(Exception):
     status = 400
@@ -17,9 +19,17 @@ class EngineError(ConsoleError):
 
 
 class ConfirmationRequired(EngineError):
-    """A transmitting job asked for without the operator's confirmation."""
+    """A transmitting job asked for without the operator's confirmation.
+
+    It carries the plan: what would be sent, to how many addresses, so the
+    console asks the operator about the engine's own figures, not its guess.
+    """
 
     status = 428
+
+    def __init__(self, message: str, plan: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.plan = plan or {}
 
 
 class NotFound(ConsoleError):

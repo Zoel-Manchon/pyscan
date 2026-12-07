@@ -230,6 +230,7 @@ main { overflow: auto; padding: 20px var(--gap) 28px; outline: none; }
 .spacer { flex: 1; min-width: 0; }
 .spacer > input, .spacer > select { width: 100%; }
 .row.center { justify-content: center; margin-top: 12px; }
+.row.top { align-items: start; }
 .spaced { margin-top: var(--gap); }
 
 /* A faceplate: one piece of equipment, its state and its controls. */
@@ -276,7 +277,7 @@ label.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 label.field > span:first-child { color: var(--steel); font-size: var(--t-small); }
 .hint { color: var(--steel); font-size: var(--t-small); }
 
-input[type="text"], input[type="number"], input:not([type]), select, textarea {
+input[type="text"], input[type="number"], input[type="search"], input:not([type]), select, textarea {
   min-height: 32px; padding: 4px 9px;
   background: var(--ground); color: var(--ink);
   border: 1px solid var(--line); border-radius: var(--radius);
@@ -351,6 +352,10 @@ tr.clickable { cursor: pointer; }
 .timeline .when { color: var(--steel); }
 .timeline .kind { color: var(--steel); font-family: var(--font-narrow); }
 .timeline .detail { overflow-wrap: anywhere; }
+
+/* Progress for a running job, in a display head. */
+.progress-text { display: grid; gap: 4px; min-width: 300px; }
+.banner-text { display: inline-block; max-width: 34ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 
 /* Progress for a running job. */
 .meter { height: 6px; background: var(--raised); border-radius: var(--radius); overflow: hidden; }

@@ -8,9 +8,10 @@
 const KEY = document.querySelector('meta[name="pyscan-key"]')?.content ?? "";
 
 export class ApiError extends Error {
-  constructor(status, detail) {
+  constructor(status, detail, body = null) {
     super(detail);
     this.status = status;
+    this.body = body; // the engine's whole answer, e.g. the plan with a 428
   }
 }
 
@@ -49,7 +50,7 @@ export async function request(method, path, body, { raw = false, signal } = {}) 
   }
   const text = await response.text();
   const data = text ? JSON.parse(text) : null;
-  if (!response.ok) throw new ApiError(response.status, describe(response.status, data));
+  if (!response.ok) throw new ApiError(response.status, describe(response.status, data), data);
   return data;
 }
 
