@@ -490,6 +490,96 @@ def siem_test(
         raise typer.Exit(code=1)
 
 
+_CONSOLE_HINT = "The console needs its extra: pip install 'pyscan[desktop]' (or 'pyscan[server]' without the window)."
+
+
+@app.command(rich_help_panel="Console")
+def desktop(
+    data_dir: Path | None = typer.Option(
+        None, "--data-dir", help="Where the database and captures live (default: your user data folder)."
+    ),
+    browser: bool = typer.Option(
+        False, "--browser", help="Open the console in the default browser instead of its own window."
+    ),
+) -> None:
+    """Open the console: every pyscan feature in one window.
+
+    Starts the engine and its API on 127.0.0.1, on a random port, with a token
+    made for this launch, and opens a native window on it. Closing the window
+    stops everything it started.
+    """
+    try:
+        from pyscan.server.desktop import DesktopError, run_desktop
+        from pyscan.server.runner import ServeError
+        from pyscan.server.store import StoreError
+    except ImportError:
+        _fail(_CONSOLE_HINT)
+        return
+    try:
+        code = run_desktop(data_dir, browser=browser)
+    except (DesktopError, ServeError, StoreError) as exc:
+        _fail(str(exc))
+        return
+    raise typer.Exit(code)
+
+
+@app.command(rich_help_panel="Console")
+def server(
+    host: str = typer.Option("127.0.0.1", "--host", help="Address to listen on."),
+    port: int = typer.Option(8750, "--port", help="Port to listen on (0 picks a free one)."),
+    allow_host: list[str] = typer.Option(
+        [], "--allow-host", metavar="NAME", help="A name browsers use to reach this server. Repeatable."
+    ),
+    data_dir: Path | None = typer.Option(None, "--data-dir", help="Where the database and captures live."),
+    tls_cert: Path | None = typer.Option(None, "--tls-cert", help="Certificate (PEM) to serve HTTPS."),
+    tls_key: Path | None = typer.Option(None, "--tls-key", help="Private key (PEM) for --tls-cert."),
+) -> None:
+    """Serve the console to browsers.
+
+    Loopback only unless --host says otherwise. Browsers sign in with the link
+    printed at start-up, which carries a token made for this launch. Sign-in
+    with accounts and roles comes in a later release.
+    """
+    try:
+        from pyscan.server.config import Mode, default_data_dir, is_every_address, is_loopback
+        from pyscan.server.engine import Engine
+        from pyscan.server.runner import ServeError, bind, make_config, serve_forever
+        from pyscan.server.store import StoreError
+    except ImportError:
+        _fail(_CONSOLE_HINT)
+        return
+    if (tls_cert is None) != (tls_key is None):
+        raise typer.BadParameter("Give --tls-cert and --tls-key together.")
+    names = tuple(name.strip().lower() for name in allow_host if name.strip())
+    if is_every_address(host) and not names:
+        raise typer.BadParameter("Listening on every address needs --allow-host with the name browsers will use.")
+    try:
+        sock = bind(host, port)
+        config = make_config(
+            sock, data_dir or default_data_dir(), mode=Mode.SERVER, bind_host=host, extra_hosts=names,
+            tls=tls_cert is not None,
+        )
+        engine = Engine(config)
+    except (ServeError, StoreError) as exc:
+        _fail(str(exc))
+        return
+    if not is_loopback(host) and tls_cert is None:
+        _err.print(Text(
+            "Warning: without --tls-cert the sign-in token crosses the network in clear text.", style=theme.HIGH
+        ))
+    _done(f"pyscan console on {config.base_url}")
+    _next_step("Sign a browser in", config.launch_url)
+    _out.print(
+        Text("Keep that link private: anyone with it can drive this console. Ctrl+C stops it.", style=theme.MUTED)
+    )
+    try:
+        serve_forever(engine, sock, certfile=tls_cert, keyfile=tls_key)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        engine.close()
+
+
 @app.command(name="strategies")
 def list_strategies() -> None:
     """List available scan strategies."""

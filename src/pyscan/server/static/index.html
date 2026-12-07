@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="pyscan-key" content="__PYSCAN_SESSION__">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="dark">
+  <title>pyscan</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/console.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#display">Skip to the display</a>
+
+  <header class="banner" id="banner" aria-label="Alarm banner">
+    <div class="ident">
+      <span class="wordmark">pyscan</span>
+      <span class="ident-where" id="ident-where">Local console</span>
+    </div>
+    <div class="newest" id="newest" aria-live="polite">
+      <span class="newest-quiet">No unacknowledged alarms</span>
+    </div>
+    <div class="annunciator" id="annunciator" role="group" aria-label="Unacknowledged alarms by priority"></div>
+  </header>
+
+  <nav class="displays" id="displays" aria-label="Displays">
+    <ul role="list"></ul>
+    <div class="jobs" id="jobs"></div>
+  </nav>
+
+  <main id="display" tabindex="-1"></main>
+
+  <footer class="statusline" id="statusline" aria-label="Status"></footer>
+
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+  <dialog class="confirm" id="confirm" aria-labelledby="confirm-title"></dialog>
+  <noscript><p class="noscript">The pyscan console needs JavaScript.</p></noscript>
+</body>
+</html>

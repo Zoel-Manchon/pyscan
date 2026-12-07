@@ -57,6 +57,11 @@ lab = ["pymodbus>=3.5"]
 # repository with  pip install ./rust/pyscan_capture  (needs a Rust toolchain);
 # it is not on PyPI, so install it first and this extra is then satisfied.
 fast = ["pyscan-capture>=0.1"]
+# The console's engine room: the API and its live updates (`pyscan server`).
+server = ["fastapi>=0.115", "uvicorn>=0.30", "websockets>=13"]
+# The console in its own window (`pyscan desktop`, and what pyscan.exe is
+# built from): the server, plus pywebview over Edge WebView2 on Windows.
+desktop = ["pyscan[server]", "pywebview>=5.0"]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
@@ -66,6 +71,12 @@ dev = [
     "bandit>=1.7",
     "pip-audit>=2.7",
     "textual>=1.0",
+    # The console's API is tested in every job; the window itself is not
+    # needed for that (its launcher is tested against a stand-in).
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "websockets>=13",
+    "httpx2>=2.0",  # what Starlette's TestClient uses
 ]
 
 [project.scripts]
@@ -119,7 +130,7 @@ warn_unreachable = true
 # scapy and textual are optional extras with no bundled stubs; the modules that
 # touch them are the only place an import can be missing.
 [[tool.mypy.overrides]]
-module = ["scapy.*", "textual.*"]
+module = ["scapy.*", "textual.*", "webview.*"]
 ignore_missing_imports = true
 # scapy ships no usable stubs and builds its layers dynamically, so following
 # its imports produces noise about attributes that exist perfectly well at run time.

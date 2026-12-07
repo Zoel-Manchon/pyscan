@@ -1,0 +1,415 @@
+/* pyscan console: the control-room language of adapters/output/theme.py.
+ *
+ * ISA-101: the normal state is grey. One calm blue ("signal") marks what can
+ * be acted on or what you came to find. Red, orange and yellow belong to
+ * alarms and nothing else, and an alarm's priority is always shown three ways
+ * at once: colour, shape and word.
+ *
+ * Type is DIN (Bahnschrift ships with Windows 10 and 11; macOS has DIN
+ * Alternate): the lettering of industrial signage and engineering drawings.
+ * A monospace face appears only where bytes are shown as bytes.
+ */
+
+:root {
+  --ground: #2A2F34;
+  --panel: #353B41;
+  --raised: #40474E;
+  --line: #5A636C;
+  --steel: #97A1AB;
+  --ink: #E4E7EA;
+  --signal: #6AA6DE;
+  --critical: #E5484D;
+  --high: #EE8A3C;
+  --medium: #E3C341;
+
+  --font: "Bahnschrift", "DIN Alternate", "DIN 2014", "D-DIN", "Barlow", "Segoe UI", system-ui, sans-serif;
+  --font-narrow: "Bahnschrift SemiCondensed", "DIN Condensed", "Barlow Semi Condensed", var(--font);
+  --mono: "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
+
+  /* A 1.25 scale from a 14 px body: dense enough for a console at 1280 wide. */
+  --t-small: 12.5px;
+  --t-body: 14px;
+  --t-h3: 15.5px;
+  --t-h2: 17.5px;
+  --t-h1: 22px;
+  --t-figure: 28px;
+
+  --gap: 16px;
+  --radius: 2px;
+  --banner-h: 64px;
+  --nav-h: 40px;
+  --status-h: 28px;
+
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body { height: 100%; }
+
+body {
+  margin: 0;
+  display: grid;
+  grid-template-rows: var(--banner-h) var(--nav-h) minmax(0, 1fr) var(--status-h);
+  min-width: 1024px;
+  background: var(--ground);
+  color: var(--ink);
+  font: 400 var(--t-body)/1.45 var(--font);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+button, input, select, textarea { font: inherit; color: inherit; }
+
+:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+
+a { color: var(--signal); text-underline-offset: 2px; }
+
+h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: 0.005em; }
+h1 { font-size: var(--t-h1); line-height: 1.2; }
+h2 { font-size: var(--t-h2); line-height: 1.3; }
+h3 { font-size: var(--t-h3); line-height: 1.3; }
+p { margin: 0; max-width: 72ch; }
+
+.skip {
+  position: absolute; left: 8px; top: -40px; z-index: 10;
+  padding: 6px 10px; background: var(--signal); color: var(--ground);
+}
+.skip:focus { top: 8px; }
+
+.muted { color: var(--steel); }
+.mono { font-family: var(--mono); font-size: 12.5px; }
+.narrow { font-family: var(--font-narrow); }
+.nowrap { white-space: nowrap; }
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------------
+ * The alarm banner: the one place colour waits to appear.
+ * ---------------------------------------------------------------------- */
+.banner {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: var(--gap);
+  padding: 0 var(--gap);
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.ident { display: flex; flex-direction: column; justify-content: center; min-width: 140px; }
+.wordmark { font-weight: 700; font-size: 19px; letter-spacing: 0.01em; }
+.ident-where { color: var(--steel); font-size: var(--t-small); }
+
+.newest {
+  display: flex; align-items: center; gap: 12px; min-width: 0;
+  border-left: 1px solid var(--line); padding-left: var(--gap);
+}
+.newest-quiet { color: var(--steel); }
+.newest-line { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.newest-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+.annunciator { display: flex; gap: 6px; align-items: center; }
+
+.tile {
+  display: grid;
+  grid-template-columns: auto auto;
+  grid-template-rows: auto auto;
+  column-gap: 8px;
+  align-items: center;
+  width: 112px; height: 48px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--raised);
+  color: var(--steel);
+  font-family: var(--font-narrow);
+  text-align: left;
+  cursor: pointer;
+}
+.tile-shape { grid-row: 1 / span 2; font-size: 18px; line-height: 1; }
+.tile-word { font-size: var(--t-small); }
+.tile-count { font-size: 19px; font-weight: 700; line-height: 1.05; }
+.tile:hover { border-color: var(--steel); }
+
+/* Lit: there are unacknowledged alarms at this priority. */
+.tile.lit-CRITICAL { background: var(--critical); border-color: var(--critical); color: #FFFFFF; }
+.tile.lit-HIGH { background: var(--high); border-color: var(--high); color: #000000; }
+.tile.lit-MEDIUM { background: var(--medium); border-color: var(--medium); color: #000000; }
+.tile.lit-INFO { background: var(--panel); border-color: var(--steel); color: var(--ink); }
+
+/* An unacknowledged critical alarm draws the eye once a second, unless motion is unwelcome. */
+@media (prefers-reduced-motion: no-preference) {
+  .tile.lit-CRITICAL { animation: alert-edge 1s steps(2, jump-none) infinite; }
+}
+@keyframes alert-edge {
+  from { box-shadow: inset 0 0 0 2px #FFFFFF; }
+  to { box-shadow: inset 0 0 0 2px var(--critical); }
+}
+
+/* ------------------------------------------------------------------------
+ * Severity: colour + shape + word, everywhere.
+ * ---------------------------------------------------------------------- */
+.sev {
+  display: inline-flex; align-items: center; gap: 6px;
+  min-width: 88px; padding: 1px 8px;
+  border: 1px solid transparent; border-radius: var(--radius);
+  font-family: var(--font-narrow); font-weight: 600; white-space: nowrap;
+}
+.sev-shape { font-size: 0.95em; }
+/* New: filled. */
+.sev.CRITICAL.new { background: var(--critical); color: #FFFFFF; }
+.sev.HIGH.new { background: var(--high); color: #000000; }
+.sev.MEDIUM.new { background: var(--medium); color: #000000; }
+.sev.INFO.new { background: var(--raised); color: var(--ink); }
+/* Acknowledged: outlined in the same colour, no fill. */
+.sev.CRITICAL.acknowledged { border-color: var(--critical); color: var(--critical); }
+.sev.HIGH.acknowledged { border-color: var(--high); color: var(--high); }
+.sev.MEDIUM.acknowledged { border-color: var(--medium); color: var(--medium); }
+.sev.INFO.acknowledged { border-color: var(--line); color: var(--steel); }
+/* Closed: back to grey; the word and shape still say what it was. */
+.sev.closed { border-color: var(--line); color: var(--steel); font-weight: 400; }
+/* Plain text form, for tables that are not the alarm list. */
+.sevtext.CRITICAL { color: var(--critical); font-weight: 600; }
+.sevtext.HIGH { color: var(--high); font-weight: 600; }
+.sevtext.MEDIUM { color: var(--medium); font-weight: 600; }
+.sevtext.INFO { color: var(--steel); }
+
+/* ------------------------------------------------------------------------
+ * Display navigation: HMI display keys.
+ * ---------------------------------------------------------------------- */
+.displays {
+  display: flex; align-items: stretch; justify-content: space-between;
+  padding: 0 calc(var(--gap) - 4px);
+  background: var(--ground);
+  border-bottom: 1px solid var(--line);
+}
+.displays ul { display: flex; margin: 0; padding: 0; list-style: none; }
+.displays a {
+  display: flex; align-items: center; gap: 6px; height: 100%;
+  padding: 0 14px;
+  color: var(--steel); text-decoration: none;
+  border-bottom: 2px solid transparent;
+}
+.displays a:hover { color: var(--ink); }
+.displays a[aria-current="page"] { color: var(--ink); border-bottom-color: var(--signal); font-weight: 600; }
+.key { font-family: var(--font-narrow); font-size: 11px; color: var(--steel); opacity: 0.8; }
+
+.jobs { display: flex; align-items: center; gap: 8px; color: var(--steel); font-size: var(--t-small); }
+.job-chip {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 2px 4px 2px 10px;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  color: var(--ink);
+}
+.job-chip button { padding: 0 8px; min-height: 22px; }
+
+/* ------------------------------------------------------------------------
+ * The display area.
+ * ---------------------------------------------------------------------- */
+main { overflow: auto; padding: 20px var(--gap) 28px; outline: none; }
+
+.display-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: var(--gap);
+  margin-bottom: 16px;
+}
+.display-head p { color: var(--steel); }
+.display-actions { display: flex; gap: 8px; align-items: center; }
+
+.grid-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--gap); }
+.grid-main-side { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: var(--gap); align-items: start; }
+.stack { display: grid; gap: var(--gap); align-content: start; }
+.row { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
+.spacer { flex: 1; }
+.row.center { justify-content: center; margin-top: 12px; }
+.spaced { margin-top: var(--gap); }
+
+/* A faceplate: one piece of equipment, its state and its controls. */
+.plate {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  min-width: 0;
+}
+.plate > h2, .plate > h3, .plate-head { margin-bottom: 10px; }
+.plate-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.plate.failing { border-color: var(--high); }
+.plate.failing > .plate-head h3, .plate.failing > h3 { color: var(--high); }
+
+dl.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }
+dl.facts dt { color: var(--steel); }
+dl.facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+
+.figure { font-size: var(--t-figure); font-weight: 600; line-height: 1.1; }
+.figures { display: flex; gap: 28px; flex-wrap: wrap; }
+.figures > div { display: flex; flex-direction: column; }
+.figures .label { color: var(--steel); font-size: var(--t-small); }
+
+/* ------------------------------------------------------------------------
+ * Controls.
+ * ---------------------------------------------------------------------- */
+button, .button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 32px; padding: 0 14px;
+  background: var(--raised); color: var(--ink);
+  border: 1px solid var(--line); border-radius: var(--radius);
+  font-weight: 600; cursor: pointer; white-space: nowrap; text-decoration: none;
+}
+button:hover:not(:disabled) { background: var(--line); }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+button.primary { background: var(--signal); border-color: var(--signal); color: #14202B; }
+button.primary:hover:not(:disabled) { background: #85B7E5; }
+button.quiet { background: transparent; border-color: transparent; color: var(--signal); padding: 0 6px; }
+button.quiet:hover:not(:disabled) { background: var(--raised); }
+button.small { min-height: 26px; padding: 0 10px; font-size: var(--t-small); }
+
+label.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+label.field > span:first-child { color: var(--steel); font-size: var(--t-small); }
+.hint { color: var(--steel); font-size: var(--t-small); }
+
+input[type="text"], input[type="number"], input:not([type]), select, textarea {
+  min-height: 32px; padding: 4px 9px;
+  background: var(--ground); color: var(--ink);
+  border: 1px solid var(--line); border-radius: var(--radius);
+}
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offset: 0; border-color: var(--signal); }
+input::placeholder, textarea::placeholder { color: var(--steel); opacity: 0.75; }
+input[aria-invalid="true"] { border-color: var(--high); }
+textarea { resize: vertical; min-height: 60px; }
+.check { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; }
+.check input { width: 16px; height: 16px; accent-color: var(--signal); }
+
+.segmented { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius); }
+.segmented button { border: 0; border-radius: 0; background: transparent; color: var(--steel); font-weight: 400; }
+.segmented button[aria-pressed="true"] { background: var(--raised); color: var(--ink); font-weight: 600; }
+
+.error-text { color: var(--high); }
+
+/* ------------------------------------------------------------------------
+ * Tables: a quiet header, one rule under it, no frame (theme.data_table).
+ * ---------------------------------------------------------------------- */
+.table-wrap { overflow: auto; max-width: 100%; }
+table { width: 100%; border-collapse: collapse; }
+th {
+  position: sticky; top: 0; z-index: 1;
+  padding: 6px 10px; text-align: left;
+  background: var(--panel); color: var(--steel);
+  font-family: var(--font-narrow); font-weight: 600; white-space: nowrap;
+  border-bottom: 1px solid var(--line);
+}
+td { padding: 5px 10px; vertical-align: top; border-bottom: 1px solid #30363B; }
+td.num, th.num { text-align: right; }
+tbody tr:hover { background: rgba(106, 166, 222, 0.06); }
+tbody tr[aria-selected="true"] { background: rgba(106, 166, 222, 0.16); }
+tr.clickable { cursor: pointer; }
+.proto-ot { color: var(--signal); font-weight: 600; }
+.state-open { color: var(--signal); font-weight: 600; }
+.empty { padding: 28px 12px; color: var(--steel); text-align: center; }
+.empty strong { display: block; color: var(--ink); font-weight: 600; margin-bottom: 4px; }
+
+/* ------------------------------------------------------------------------
+ * The alarm list.
+ * ---------------------------------------------------------------------- */
+.alarms { display: flex; flex-direction: column; }
+.alarm {
+  display: grid;
+  grid-template-columns: 28px 104px minmax(0, 1fr) auto;
+  gap: 4px 12px;
+  padding: 10px 10px;
+  border-bottom: 1px solid #30363B;
+}
+.alarm:hover { background: rgba(106, 166, 222, 0.05); }
+.alarm-when { color: var(--steel); }
+.alarm-route { font-weight: 600; }
+.alarm-route .arrow { color: var(--steel); font-weight: 400; padding: 0 4px; }
+.alarm-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.alarm-summary { overflow-wrap: anywhere; }
+.alarm-more { color: var(--steel); font-size: var(--t-small); }
+.alarm-more b { color: var(--ink); font-weight: 400; }
+.alarm-actions { display: flex; gap: 6px; align-items: start; }
+.alarm-notes { grid-column: 3 / span 2; display: grid; gap: 6px; margin-top: 6px; }
+.alarm-note { color: var(--steel); font-size: var(--t-small); }
+.alarm-note span { color: var(--ink); }
+.alarm.closed .alarm-summary, .alarm.closed .alarm-route { color: var(--steel); }
+
+.list-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+
+/* The timeline. */
+.timeline { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
+.timeline li { display: grid; grid-template-columns: 70px 64px minmax(0, 1fr); gap: 8px; padding: 6px 0; border-bottom: 1px solid #30363B; }
+.timeline .when { color: var(--steel); }
+.timeline .kind { color: var(--steel); font-family: var(--font-narrow); }
+.timeline .detail { overflow-wrap: anywhere; }
+
+/* Progress for a running job. */
+.meter { height: 6px; background: var(--raised); border-radius: var(--radius); overflow: hidden; }
+.meter > div { height: 100%; background: var(--signal); width: 0; transition: width 0.3s linear; }
+
+/* Hex view. */
+.hex { margin: 0; padding: 10px; background: var(--ground); border: 1px solid #30363B; overflow: auto; max-height: 280px; }
+.hex-line { display: grid; grid-template-columns: 5ch 48ch 16ch; gap: 2ch; font-family: var(--mono); font-size: 12px; white-space: pre; }
+.hex-line .off { color: var(--steel); }
+
+/* A rendered report. */
+.report { max-width: 86ch; line-height: 1.55; }
+.report h1 { font-size: var(--t-h1); margin: 0 0 8px; }
+.report h2 { font-size: var(--t-h2); margin: 22px 0 8px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.report p { margin: 0 0 8px; }
+.report ul { margin: 0 0 8px; padding-left: 22px; }
+.report li { margin: 2px 0; }
+.report code { font-family: var(--mono); font-size: 12.5px; background: var(--ground); padding: 0 4px; }
+.report table { width: auto; margin: 6px 0 12px; }
+.report hr { border: 0; border-top: 1px solid var(--line); margin: 18px 0; }
+
+/* A numbered how-to: the lab's steps are a real sequence. */
+ol.steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 12px; }
+ol.steps > li { counter-increment: step; display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; }
+ol.steps > li::before {
+  content: counter(step);
+  display: grid; place-items: center; width: 24px; height: 24px;
+  border: 1px solid var(--line); border-radius: 50%; color: var(--steel); font-size: var(--t-small);
+}
+
+/* ------------------------------------------------------------------------
+ * Status line, toasts, the confirmation dialog.
+ * ---------------------------------------------------------------------- */
+.statusline {
+  display: flex; align-items: center; gap: 0;
+  padding: 0 var(--gap);
+  background: var(--panel); color: var(--steel);
+  border-top: 1px solid var(--line);
+  font-size: var(--t-small);
+}
+.statusline > span { padding: 0 14px; border-left: 1px solid var(--line); white-space: nowrap; }
+.statusline > span:first-child { padding-left: 0; border-left: 0; }
+.statusline .clock { margin-left: auto; border-left: 0; color: var(--ink); }
+.statusline .attention { color: var(--high); }
+
+.toasts { position: fixed; right: var(--gap); bottom: calc(var(--status-h) + 12px); display: grid; gap: 8px; z-index: 20; }
+.toast {
+  max-width: 460px; padding: 10px 14px;
+  background: var(--raised); color: var(--ink);
+  border: 1px solid var(--line); border-left: 3px solid var(--signal); border-radius: var(--radius);
+}
+.toast.problem { border-left-color: var(--high); }
+
+dialog.confirm {
+  width: min(560px, calc(100vw - 48px));
+  padding: 0; border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--panel); color: var(--ink);
+}
+dialog.confirm::backdrop { background: rgba(20, 24, 28, 0.72); }
+.confirm-body { padding: 18px 20px; display: grid; gap: 14px; }
+.confirm-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px; background: var(--ground); border-top: 1px solid var(--line); }
+.caution { padding: 10px 12px; border-left: 3px solid var(--medium); background: var(--ground); }
+
+.noscript { padding: 24px; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}
