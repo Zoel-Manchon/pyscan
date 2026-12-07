@@ -269,6 +269,14 @@ def test_passive_and_active_sightings_keep_their_sources(tmp_path: Path) -> None
         assert len(passive["peers"]) == store_module.MAX_PEERS
         assert "mac" not in passive["sources"]
 
+        # A later run in which a station only wrote keeps what an earlier one showed it to be.
+        store.see_passive(PassiveAsset("10.0.0.7", 1.0, 1.0, frozenset({"Modbus"}), frozenset({"10.0.0.5"}),
+                                       "Engineering workstation", "programs"))
+        store.see_passive(PassiveAsset("10.0.0.7", 8.0, 8.0, frozenset({"Modbus"}), frozenset({"10.0.0.5"}),
+                                       "Unknown", "writes"))
+        ews = next(row for row in store.assets() if row["address"] == "10.0.0.7")
+        assert (ews["role"], ews["role_evidence"]) == ("Engineering workstation", "programs")
+
         known = store.known_assets()
         assert known["10.0.0.5"] == {"protocols": ["Modbus", "S7comm"], "identity": identity}
         assert known["10.0.0.9"]["identity"] is None

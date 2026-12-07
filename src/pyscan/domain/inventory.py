@@ -124,15 +124,46 @@ def infer_role(served: Iterable[str], sent: Mapping[OpClass, int]) -> tuple[Role
     if answers:
         return Role.PLC, f"Answers {', '.join(answers)} requests on its server port"
     if changes:
-        return Role.ENGINEERING, f"Sent {changes} program or mode-change operations"
+        return Role.ENGINEERING, f"Sent {_count(changes, 'program or mode-change operation')}"
     if reads and reads >= writes:
-        return Role.HMI, f"Polls: sent {reads} reads and {writes} writes, nothing that changes logic"
+        polled = f"{_count(reads, 'read')} and {_count(writes, 'write')}"
+        return Role.HMI, f"Polls: sent {polled}, nothing that changes logic"
     if reads or writes or probes:
         return (
             Role.UNKNOWN,
-            f"Sent {reads} reads, {writes} writes and {probes} diagnostics: not the pattern of an HMI",
+            f"Sent {_count(reads, 'read')}, {_count(writes, 'write')} and {_count(probes, 'diagnostic request')}: "
+            "not the pattern of an HMI",
         )
     return Role.UNKNOWN, "Seen in OT traffic, but has sent no request yet"
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+# When two sightings of one device disagree, the stronger claim stands: answering
+# on a server port makes a PLC whatever else it does, and one program transfer
+# makes an engineering workstation of a station that otherwise only reads or
+# writes. A run in which it did less says nothing against what it did before.
+_ROLE_RANK = {Role.PLC: 3, Role.ENGINEERING: 2, Role.HMI: 1, Role.UNKNOWN: 0}
+
+
+def _rank(role: str) -> int:
+    try:
+        return _ROLE_RANK[Role(role)]
+    except ValueError:
+        return -1
+
+
+def stronger_role(kept: tuple[str | None, str | None], seen: tuple[str, str]) -> tuple[str, str]:
+    """The role, and its evidence, to keep when a run infers `seen` for a device known as `kept`.
+
+    On a tie the newer sighting wins, so the evidence stays current.
+    """
+    role, evidence = kept
+    if role is None or _rank(seen[0]) >= _rank(role):
+        return seen
+    return role, evidence or ""
 
 
 def is_unicast(address: str) -> bool:

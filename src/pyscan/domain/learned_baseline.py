@@ -303,7 +303,7 @@ class Watcher:
             return []
         self._raised.add(key)
         self.deviations += 1
-        severity, summary, technique, action = _describe(kind, edge, name)
+        severity, summary, technique, action = _describe(kind, edge, name, known=edge.pair in self._pairs)
         return [
             Alert(
                 ts=packet.ts, severity=severity, src=edge.src, dst=edge.dst, protocol=edge.protocol,
@@ -312,7 +312,7 @@ class Watcher:
         ]
 
 
-def _describe(kind: DeviationKind, edge: Edge, name: str) -> tuple[Severity, str, str, str]:
+def _describe(kind: DeviationKind, edge: Edge, name: str, *, known: bool) -> tuple[Severity, str, str, str]:
     lead = "Not in the learned baseline"
     if kind is DeviationKind.NEW_PAIR:
         return (
@@ -330,10 +330,16 @@ def _describe(kind: DeviationKind, edge: Edge, name: str) -> tuple[Severity, str
             "operations what moved, then isolate the source.",
         )
     severity = _NOTABLE.get(edge.op, Severity.MEDIUM)
+    action = (
+        "A known talker doing something new. Ask its owner whether it was planned; if it was, "
+        "accept it into the baseline."
+        if known
+        else "A talker the site never had, and already doing more than connect. Identify the source; "
+        "if nobody owns it, isolate it."
+    )
     return (
         severity,
         f"{lead}: {_NOUNS[edge.op]}, which this pair never sent - {name}",
         DEVIATION_TECHNIQUES.get(edge.op.value, DEVIATION_TECHNIQUES["new pair"]),
-        "A known talker doing something new. Ask its owner whether it was planned; if it was, "
-        "accept it into the baseline.",
+        action,
     )

@@ -4,6 +4,7 @@
 
 import { connect, get, link, on, post } from "./js/api.js";
 import { PRIORITIES, SHAPE, WORD, clock, count, h, plural, problem, replace, severityBadge, toast } from "./js/dom.js";
+import { routeText } from "./js/deviations.js";
 import { SCREENS } from "./js/screens/index.js";
 
 const shell = {
@@ -45,19 +46,24 @@ function show() {
   shell.cleanup = screen.mount(main, { params, navigate, shell, refreshBanner, refreshStatus }) ?? null;
 }
 
+function displayKey(index) {
+  return index === 9 ? "0" : String(index + 1);
+}
+
 function buildNav() {
   const list = document.querySelector("#displays ul");
   SCREENS.forEach((screen, index) => {
     list.append(
       h("li", {},
-        h("a", { href: `#/${screen.id}`, dataset: { id: screen.id }, title: `${screen.title} (Alt+${index + 1})` },
+        h("a", { href: `#/${screen.id}`, dataset: { id: screen.id }, title: `${screen.title} (Alt+${displayKey(index)})` },
           screen.title,
-          h("span", { class: "key", "aria-hidden": "true" }, String(index + 1)))),
+          h("span", { class: "key", "aria-hidden": "true" }, displayKey(index)))),
     );
   });
   document.addEventListener("keydown", (event) => {
     if (!event.altKey || event.ctrlKey || event.metaKey) return;
-    const index = Number(event.key) - 1;
+    // Alt+1 to Alt+9, then Alt+0 for the tenth display, as on a keyboard's number row.
+    const index = event.key === "0" ? 9 : Number(event.key) - 1;
     if (Number.isInteger(index) && SCREENS[index]) {
       event.preventDefault();
       navigate(SCREENS[index].id);
@@ -123,7 +129,7 @@ function drawBanner() {
       severityBadge(newest.severity, "new"),
       h("span", { class: "muted nowrap" }, clock(newest.ts)),
       h("span", { class: "newest-text" },
-        h("b", {}, `${newest.src} → ${newest.dst}`), "  ", h("span", { class: "proto-ot" }, newest.protocol),
+        h("b", {}, routeText(newest)), "  ", h("span", { class: "proto-ot" }, newest.protocol),
         "  ", newest.summary)),
     ack,
   );
@@ -171,7 +177,7 @@ function drawStatus() {
   replace(line, parts);
 }
 
-const KIND = { replay: "Replay", watch: "Watching", record: "Recording", scan: "Scan", sweep: "Sweep" };
+const KIND = { replay: "Replay", watch: "Watching", record: "Recording", scan: "Scan", sweep: "Sweep", learn: "Learning" };
 
 function drawJobs() {
   const box = document.getElementById("jobs");

@@ -123,12 +123,20 @@ def test_a_write_from_a_source_that_never_wrote_is_critical():
     assert "never wrote" in alerts[1].summary
 
 
+def test_a_new_pair_that_does_more_than_connect_is_not_called_known():
+    watcher = Watcher(learned())
+    pair, probe = watcher.feed(packet(ATTACKER, PLC, 502, modbus(0x2B)))
+    assert pair.key[3] == "other" and probe.key[3] == "diagnostics"
+    assert probe.action.startswith("A talker the site never had")
+
+
 def test_a_known_pair_doing_something_new_is_a_new_operation():
     watcher = Watcher(learned())
     stop = enip.build_send_rr_data(enip.build_request(0x07, enip.build_path(0x8E, 1)))
     [alert] = watcher.feed(packet(EWS, PLC, 44818, stop))
     assert (alert.severity, alert.technique.split()[0]) == (Severity.CRITICAL, "T0858")
     assert "a mode change, which this pair never sent" in alert.summary
+    assert alert.action.startswith("A known talker doing something new")
 
     [write] = watcher.feed(packet(HMI, OUTSTATION, 20000, dnp3.build_frame(5)))
     assert (write.severity, write.technique.split()[0]) == (Severity.HIGH, "T0855")

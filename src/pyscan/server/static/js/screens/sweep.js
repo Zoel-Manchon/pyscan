@@ -1,26 +1,24 @@
-// Sweep and inventory: find the hosts on a network and what they offer, and
-// keep what every scan, sweep and monitor run has learnt about each address.
+// Sweep: find the hosts on a network and what they offer. What a sweep finds
+// joins the inventory, which has a display of its own.
 
 import { get, on, post, query } from "../api.js";
-import { count, dateTime, empty, field, h, plural, problem, replace, table, toast } from "../dom.js";
+import { count, dateTime, empty, field, h, plural, problem, replace, toast } from "../dom.js";
 import { invalid, meter, numberOrNull, resultsTable, runPicker, techniqueOptions, transmit } from "../transmit.js";
 
-const DEFAULT_PORTS = "21,22,23,80,102,443,502,2404,3389,8080";
-const SEEN_BY = { monitor: "Monitor", scan: "Scan", sweep: "Sweep" };
-const OT_LABEL = { modbus: "Modbus", iec104: "IEC-104", s7comm: "S7comm", Modbus: "Modbus", "IEC-104": "IEC-104", S7comm: "S7comm" };
+const DEFAULT_PORTS = "21,22,23,80,102,443,502,2404,3389,8080,20000,44818";
 
 export default {
   id: "sweep",
   title: "Sweep",
   mount(root, { params, navigate }) {
-    const view = { runs: [], run: null, techniques: [], assets: [] };
+    const view = { runs: [], run: null, techniques: [] };
     const offs = [];
 
     const runState = h("div", { class: "display-actions", "aria-live": "polite" });
     root.append(h("div", { class: "display-head" },
       h("div", {},
-        h("h1", {}, "Sweep and inventory"),
-        h("p", {}, "Find the hosts on a network and the services they offer. Every address pyscan has seen, by any means, is in the inventory.")),
+        h("h1", {}, "Sweep"),
+        h("p", {}, "Find the hosts on a network and the services they offer. What a sweep finds joins the inventory.")),
       runState));
 
     // -- the form ------------------------------------------------------------------
@@ -41,9 +39,6 @@ export default {
 
     const results = h("section", { class: "plate", "aria-labelledby": "sweep-results" });
     const earlier = h("div");
-    const find = h("input", { type: "search", placeholder: "address, port, service or protocol", autocomplete: "off", spellcheck: "false" });
-    const inventory = h("div");
-    const inventoryCount = h("span", { class: "muted" });
 
     root.append(
       h("div", { class: "grid-main-side" },
@@ -52,7 +47,7 @@ export default {
             h("div", { class: "plate-head" }, h("h3", { id: "sweep-what" }, "What to sweep")),
             h("div", { class: "row top" },
               h("div", { class: "spacer" }, field("Network", network, "A CIDR block or a single address; at most a /16")),
-              h("div", { class: "spacer" }, field("Ports", ports, "The OT ports 102, 502 and 2404 are in the default list"))),
+              h("div", { class: "spacer" }, field("Ports", ports, "The OT ports 102, 502, 2404, 20000 and 44818 are in the default list"))),
             h("div", { class: "row spaced" },
               field("Technique", technique), field("Probes a second", rate), field("Timeout (s)", timeout), field("Retries", retries),
               h("label", { class: "check" }, discovery, "Find live hosts first")),
@@ -62,10 +57,6 @@ export default {
           results),
         h("section", { class: "plate", "aria-labelledby": "sweep-earlier" },
           h("div", { class: "plate-head" }, h("h3", { id: "sweep-earlier" }, "Earlier sweeps")), earlier)),
-      h("section", { class: "plate spaced", "aria-labelledby": "sweep-inventory" },
-        h("div", { class: "plate-head" }, h("h3", { id: "sweep-inventory" }, "Inventory"), inventoryCount),
-        h("div", { class: "list-tools" }, h("label", { class: "field spacer" }, h("span", {}, "Find"), find)),
-        inventory),
     );
 
     // -- starting --------------------------------------------------------------------
@@ -133,7 +124,8 @@ export default {
       }
       const head = h("div", { class: "plate-head" },
         h("div", {}, h("h3", { id: "sweep-results" }, `${run.params.network}, ${run.params.technique}`),
-          h("span", { class: "muted" }, `Run ${run.id}, ${dateTime(run.started_at)} UTC, ${plural(run.params.port_count, "port")}`)));
+          h("span", { class: "muted" }, `Run ${run.id}, ${dateTime(run.started_at)} UTC, ${plural(run.params.port_count, "port")}`)),
+        h("button", { type: "button", class: "quiet", onclick: () => navigate("inventory") }, "Open the inventory"));
       if (run.running) {
         replace(results, head, h("p", { class: "muted" }, "Running. The hosts that answer appear when it finishes."));
         return;
@@ -173,58 +165,6 @@ export default {
       drawEarlier();
     }
 
-    // -- the inventory ----------------------------------------------------------------
-    const protocolWords = (asset) => asset.protocols.map((p) => OT_LABEL[p] ?? p);
-
-    function drawInventory() {
-      const needle = find.value.trim().toLowerCase();
-      const rows = view.assets.filter((a) => !needle || [
-        a.address, a.open_ports.join(" "), Object.values(a.services).join(" "), protocolWords(a).join(" "),
-      ].join(" ").toLowerCase().includes(needle));
-      inventoryCount.textContent = needle
-        ? `${count(rows.length)} of ${plural(view.assets.length, "address", "addresses")}`
-        : plural(view.assets.length, "address", "addresses");
-      if (!view.assets.length) {
-        replace(inventory, empty("Nothing in the inventory yet", "A sweep, a scan or a monitor run adds every address it sees."));
-        return;
-      }
-      if (!rows.length) {
-        replace(inventory, empty("Nothing matches", "Try part of an address, a port number or a protocol name."));
-        return;
-      }
-      replace(inventory, table(
-        [
-          { label: "Address", cell: (a) => h("span", { class: "alarm-route" }, a.address) },
-          { label: "Open ports", cell: (a) => a.open_ports.join(", ") || "-", class: "mono" },
-          { label: "Services", cell: (a) => {
-            const entries = Object.entries(a.services);
-            return entries.length ? entries.map(([port, text]) => h("div", {}, `${port}: ${text}`)) : "-";
-          } },
-          { label: "OT protocols", cell: (a) => (a.protocols.length ? h("span", { class: "proto-ot" }, protocolWords(a).join(", ")) : "-") },
-          { label: "Seen by", cell: (a) => a.seen_by.map((s) => SEEN_BY[s] ?? s).join(", ") },
-          { label: "First seen (UTC)", cell: (a) => dateTime(a.first_seen), class: "nowrap" },
-          { label: "Last seen (UTC)", cell: (a) => dateTime(a.last_seen), class: "nowrap" },
-        ],
-        rows,
-        {
-          caption: "Inventory",
-          // Choosing an address opens it in Scan, to look at it closely.
-          onSelect: (a) => navigate("scan", { target: a.address }),
-        },
-      ));
-      inventory.querySelector(".table-wrap")?.classList.add("scroll-tall");
-    }
-
-    async function loadInventory() {
-      try {
-        view.assets = await get("/assets");
-      } catch (error) {
-        problem(error);
-      }
-      drawInventory();
-    }
-    find.addEventListener("input", drawInventory);
-
     async function load() {
       try {
         view.techniques = await get("/techniques");
@@ -238,7 +178,6 @@ export default {
       const wanted = params.get("run") ? Number(params.get("run")) : null;
       const run = wanted ? await get(`/runs/${wanted}`).catch(() => null) : view.runs[0] ?? null;
       await showResults(run);
-      await loadInventory();
     }
 
     offs.push(
@@ -254,7 +193,6 @@ export default {
           if (event.status === "failed") toast(`The sweep failed: ${event.error}`, "problem");
         }
       }),
-      on("assets", loadInventory),
       on("resync", load),
     );
 

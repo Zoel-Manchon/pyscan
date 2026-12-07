@@ -52,6 +52,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from pyscan.domain.inventory import stronger_role
 from pyscan.domain.ot_detect import Alert
 
 Row = dict[str, Any]
@@ -527,6 +528,15 @@ class Store:
         )
         return [int(row["id"]) for row in rows]
 
+    def open_deviations_like(self, alert_id: int, limit: int = 10_000) -> list[int]:
+        """The deviations not yet closed that name the same pair and operation as this one, itself included."""
+        rows = self._all(
+            "SELECT id FROM alerts WHERE category = 'deviation' AND state != ? AND alert_key = "
+            "(SELECT alert_key FROM alerts WHERE id = ?) ORDER BY id LIMIT ?",
+            (AlertState.CLOSED.value, alert_id, limit),
+        )
+        return [int(row["id"]) for row in rows]
+
     def add_alert_note(self, alert_id: int, actor: Actor, text: str) -> Row | None:
         with self._tx() as db:
             if db.execute("SELECT id FROM alerts WHERE id = ?", (alert_id,)).fetchone() is None:
@@ -665,6 +675,7 @@ class Store:
                 )
                 return
             peers = sorted({*_loads(row["peers"]), *asset.peers})[:MAX_PEERS]
+            role, evidence = stronger_role((row["role"], row["role_evidence"]), (asset.role, asset.role_evidence))
             db.execute(
                 "UPDATE assets SET first_seen = ?, last_seen = ?, seen_by = ?, protocols = ?, mac = ?, vendor = ?, "
                 "role = ?, role_evidence = ?, peers = ?, identity = ?, sources = ? WHERE id = ?",
@@ -675,8 +686,8 @@ class Store:
                     _dumps(sorted({*_loads(row["protocols"]), *asset.protocols})),
                     asset.mac or row["mac"],
                     asset.vendor if asset.mac else row["vendor"],
-                    asset.role,
-                    asset.role_evidence,
+                    role,
+                    evidence,
                     _dumps(peers),
                     _dumps(asset.identity) if asset.identity else row["identity"],
                     _dumps(_merge_sources(_loads(row["sources"]) or {}, fields, "passive")),

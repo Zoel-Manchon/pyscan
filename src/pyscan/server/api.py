@@ -131,7 +131,7 @@ class ScanIn(TransmitIn):
 
 class SweepIn(TransmitIn):
     network: str = Field(..., min_length=1, max_length=255)
-    ports: str = Field("21,22,23,80,102,443,502,2404,3389,8080", max_length=2000)
+    ports: str = Field("21,22,23,80,102,443,502,2404,3389,8080,20000,44818", max_length=2000)
     discovery: bool = True
 
 

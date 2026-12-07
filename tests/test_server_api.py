@@ -485,7 +485,7 @@ def test_a_deviation_is_accepted_only_once_confirmed(client: TestClient) -> None
 
     done = client.post(f"/api/v1/alerts/{first_write['id']}/accept", json={"confirmed": True})
     assert done.status_code == 200, done.text
-    assert done.json() == {"version": 2, "closed": [first_write["id"]]}
+    assert done.json() == {"version": 2, "added": True, "closed": [first_write["id"]]}
     assert client.get(f"/api/v1/alerts/{first_write['id']}").json()["state"] == "closed"
     accepted = next(entry for entry in client.get("/api/v1/audit").json() if entry["action"] == "baseline.accept")
     assert accepted["target"] == "version 2"
@@ -495,7 +495,36 @@ def test_a_deviation_is_accepted_only_once_confirmed(client: TestClient) -> None
 
     # The edge is in the baseline now: accepting again changes nothing.
     again = client.post(f"/api/v1/alerts/{first_write['id']}/accept", json={"confirmed": True})
-    assert again.json() == {"version": 2, "closed": []}
+    assert again.json() == {"version": 2, "added": False, "closed": []}
+    assert [v["version"] for v in client.get("/api/v1/baselines").json()["versions"]] == [2, 1]
+
+
+def test_accepting_a_deviation_closes_every_open_alarm_like_it(client: TestClient, engine: Engine) -> None:
+    replay_learned(client)
+    attack = client.get("/api/v1/lab").json()["capture"]["id"]
+    again = client.post("/api/v1/monitor/replay", json={"capture_id": attack})
+    assert wait_for_run(client, again.json()["id"])["status"] == "done"
+    writes = [alert for alert in client.get("/api/v1/alerts", params={"category": "deviation"}).json()
+              if alert["src"] == ot_traffic.EWS]
+    assert len(writes) == 2 and writes[0]["key"] == writes[1]["key"]
+    client.post("/api/v1/alerts/state", json={"ids": [writes[0]["id"]], "state": "acknowledged"})
+
+    plan = client.post(f"/api/v1/alerts/{writes[1]['id']}/accept", json={}).json()["plan"]
+    assert plan["closes"] == 2
+    done = client.post(f"/api/v1/alerts/{writes[1]['id']}/accept", json={"confirmed": True}).json()
+    assert sorted(done["closed"]) == sorted(alert["id"] for alert in writes)
+    assert {client.get(f"/api/v1/alerts/{alert['id']}").json()["state"] for alert in writes} == {"closed"}
+    # Deviations of other pairs stay open.
+    left = client.get("/api/v1/alerts", params={"category": "deviation", "state": "new"}).json()
+    assert left and all(alert["src"] != ot_traffic.EWS for alert in left)
+
+    # One raised before the accept and still open: the baseline already allows it, so it just closes.
+    late = Alert(1.0, Severity.CRITICAL, ot_traffic.EWS, writes[0]["dst"], "Modbus", "Write", "T0855", "Check",
+                 category="deviation", key=tuple(writes[0]["key"]))
+    late_id = engine.store.add_alerts(None, [late])[0]["id"]
+    closed = client.post(f"/api/v1/alerts/{late_id}/accept", json={})
+    assert closed.status_code == 200, closed.text
+    assert closed.json() == {"version": 2, "added": False, "closed": [late_id]}
     assert [v["version"] for v in client.get("/api/v1/baselines").json()["versions"]] == [2, 1]
 
 

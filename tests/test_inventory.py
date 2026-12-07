@@ -22,6 +22,7 @@ from pyscan.domain.inventory import (
     is_unicast,
     known_from_json,
     known_to_json,
+    stronger_role,
 )
 from pyscan.domain.ot_detect import Severity
 from pyscan.domain.ot_operations import OpClass, is_reply, operations
@@ -154,6 +155,23 @@ def test_roles_follow_what_a_station_does():
     role, why = infer_role((), {OpClass.WRITE: 3, OpClass.DIAGNOSTICS: 2})
     assert role is Role.UNKNOWN and "not the pattern of an HMI" in why
     assert infer_role((), {})[1] == "Seen in OT traffic, but has sent no request yet"
+    polls = infer_role((), {OpClass.READ: 1, OpClass.WRITE: 1})[1]
+    assert polls == "Polls: sent 1 read and 1 write, nothing that changes logic"
+    assert infer_role((), {OpClass.PROGRAM: 1, OpClass.MODE: 2})[1] == "Sent 3 program or mode-change operations"
+
+
+def test_a_run_that_did_less_does_not_weaken_a_role():
+    ews = ("Engineering workstation", "Sent 1 program or mode-change operation")
+    writes = ("Unknown", "Sent 0 reads, 1 write and 0 diagnostic requests: not the pattern of an HMI")
+    assert stronger_role(ews, writes) == ews
+    assert stronger_role(("HMI", "Polls"), ews) == ews
+    assert stronger_role(ews, ("PLC", "Answers Modbus")) == ("PLC", "Answers Modbus")
+    # A tie takes the newer evidence; nothing on file takes whatever was seen.
+    assert stronger_role(("HMI", "old"), ("HMI", "new")) == ("HMI", "new")
+    assert stronger_role((None, None), writes) == writes
+    # A role from an older release that this one does not know gives way.
+    assert stronger_role(("Gateway", None), writes) == writes
+    assert stronger_role(("PLC", None), writes) == ("PLC", "")
 
 
 def test_unicast_excludes_broadcast_and_junk():

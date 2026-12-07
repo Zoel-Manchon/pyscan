@@ -660,7 +660,13 @@ class Engine:
         return self._start("learn", actor, params, work, close_source, audit=("baseline.learn.start", origin))
 
     def accept_deviation(self, alert_id: int, confirmed: bool, actor: Actor) -> dict[str, Any]:
-        """Add the edge a deviation names to the baseline, as a new version, and close the alarm."""
+        """Add the edge a deviation names to the baseline, as a new version, and close the alarm.
+
+        Every other open alarm for the same pair and operation closes with it: the baseline
+        allows what they raised now, so none of them is a deviation any more. When an earlier
+        accept already added the edge, nothing about the baseline changes, so no confirmation
+        is asked: the alarms just close, as any alarm does.
+        """
         alert = self.store.alert(alert_id)
         if alert is None:
             raise NotFound(f"There is no alert {alert_id}.")
@@ -673,6 +679,11 @@ class Engine:
         if current is None:
             raise EngineError("There is no learned baseline to accept it into: learn one first.")
         version = int(current["version"])
+        alike = self.store.open_deviations_like(alert_id)
+        matrix = Matrix.from_json(current["matrix"])
+        if edge in matrix.edges:
+            closed = self.set_alert_state(alike, AlertState.CLOSED, actor)
+            return {"version": version, "added": False, "closed": closed}
         plan = {
             "what": "accept",
             "alert": alert_id,
@@ -681,27 +692,24 @@ class Engine:
                      "op": edge.op.value},
             "from_version": version,
             "to_version": version + 1,
+            "closes": len(alike),
         }
         if not confirmed:
             raise ConfirmationRequired(
                 "Accepting a deviation changes the baseline: confirm it in the console first.", plan
             )
-        matrix = Matrix.from_json(current["matrix"])
-        if edge in matrix.edges:
-            row = current
-        else:
-            accepted = matrix.accept(edge.key, time.time())
-            row = self.store.add_baseline(actor, f"accepted alert {alert_id}",
-                                          f"Accepted: {alert['summary']}"[:500], accepted.to_json())
-            self.store.audit(actor, "baseline.accept", f"version {row['version']}", alert_id=alert_id,
-                             edge=list(edge.key), from_version=version)
-            self.store.add_timeline(
-                "Baseline", f"Accepted alarm {alert_id} into version {row['version']}: {edge.src} -> {edge.dst} "
-                f"{edge.protocol} {edge.op.value}", actor, alert["run_id"],
-            )
-            self.bus.publish("baseline", {"version": row["version"]})
-        closed = self.set_alert_state([alert_id], AlertState.CLOSED, actor)
-        return {"version": int(row["version"]), "closed": closed}
+        accepted = matrix.accept(edge.key, time.time())
+        row = self.store.add_baseline(actor, f"accepted alert {alert_id}",
+                                      f"Accepted: {alert['summary']}"[:500], accepted.to_json())
+        self.store.audit(actor, "baseline.accept", f"version {row['version']}", alert_id=alert_id,
+                         edge=list(edge.key), from_version=version)
+        self.store.add_timeline(
+            "Baseline", f"Accepted alarm {alert_id} into version {row['version']}: {edge.src} -> {edge.dst} "
+            f"{edge.protocol} {edge.op.value}", actor, alert["run_id"],
+        )
+        self.bus.publish("baseline", {"version": row["version"]})
+        closed = self.set_alert_state(alike, AlertState.CLOSED, actor)
+        return {"version": int(row["version"]), "added": True, "closed": closed}
 
     # -- alarms -------------------------------------------------------------
     def set_alert_state(self, alert_ids: list[int], state: AlertState, actor: Actor) -> list[int]:
