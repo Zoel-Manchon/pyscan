@@ -106,7 +106,7 @@ class ServerThread:
     def _serve(self) -> None:
         try:
             asyncio.run(self._serve_quietly())
-        except BaseException as exc:  # reported by start(), not lost on a thread
+        except (Exception, SystemExit) as exc:  # uvicorn exits when it cannot start; start() reports it
             self._error = exc
 
     def start(self, timeout: float = READY_SECONDS) -> None:

@@ -114,14 +114,16 @@ def test_the_counters_add_up_and_close_is_idempotent(tmp_path):
 
 
 def _loopback() -> str:
+    # `raise pytest.skip.Exception` rather than `pytest.skip()`: the same skip,
+    # but the flow is plain to a reader (and to CodeQL) that nothing runs after it.
     try:
         devices = pyscan_capture.devices()
     except OSError as exc:
-        pytest.skip(f"cannot list capture devices: {exc}")
+        raise pytest.skip.Exception(f"cannot list capture devices: {exc}") from exc
     for device in devices:
         if device["loopback"]:
             return str(device["name"])
-    pytest.skip("no loopback capture device (Npcap installed without loopback support?)")
+    raise pytest.skip.Exception("no loopback capture device (Npcap installed without loopback support?)")
 
 
 @needs_libpcap
@@ -130,7 +132,7 @@ def test_live_capture_on_loopback_sees_a_local_connection(tcp_server):
     try:
         stream = live_capture(_loopback(), poll=0.1, bpf=f"tcp port {port}", backend="rust")
     except RuntimeError as exc:
-        pytest.skip(f"no capture privileges here: {exc}")
+        raise pytest.skip.Exception(f"no capture privileges here: {exc}") from exc
     try:
         deadline = time.monotonic() + 10
         seen = []
@@ -156,7 +158,7 @@ def test_a_quiet_live_capture_yields_heartbeats(tcp_server):
     try:
         stream = live_capture(_loopback(), poll=0.05, bpf=f"udp port {port}", backend="rust")
     except RuntimeError as exc:
-        pytest.skip(f"no capture privileges here: {exc}")
+        raise pytest.skip.Exception(f"no capture privileges here: {exc}") from exc
     started = time.monotonic()
     assert next(stream) is None  # nothing matches: a heartbeat, not a hang
     assert time.monotonic() - started < 5

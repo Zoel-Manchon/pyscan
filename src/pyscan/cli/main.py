@@ -575,7 +575,7 @@ def server(
     try:
         serve_forever(engine, sock, certfile=tls_cert, keyfile=tls_key)
     except KeyboardInterrupt:
-        pass
+        pass  # Ctrl+C is how a served console is stopped, not an error
     finally:
         engine.close()
 

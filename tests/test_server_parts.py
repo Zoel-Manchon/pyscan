@@ -5,6 +5,7 @@ launcher, live capture through the engine, and the CLI commands that start it.
 from __future__ import annotations
 
 import asyncio
+import re
 import sqlite3
 import sys
 import threading
@@ -17,7 +18,7 @@ import pytest
 
 pytest.importorskip("fastapi")
 
-from typer.testing import CliRunner  # noqa: E402
+from typer.testing import CliRunner, Result  # noqa: E402
 
 from pyscan.adapters.capture.pcap_reader import read_pcap  # noqa: E402
 from pyscan.adapters.capture.pcap_writer import write_pcap  # noqa: E402
@@ -36,6 +37,18 @@ from pyscan.server.jobs import Job, JobError, JobManager  # noqa: E402
 from pyscan.server.store import SCHEMA_VERSION, SYSTEM, Actor, AlertState, RunStatus, Store, StoreError  # noqa: E402
 
 ACTOR = Actor("tester", "127.0.0.1")
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def plain(result: Result) -> str:
+    """A command's output without terminal styling, as tests/test_cli.py reads it.
+
+    On a CI runner Typer and Rich colour their output, and the escape codes
+    land inside words such as --allow-host, so a raw substring check passes on
+    a laptop and fails in CI.
+    """
+    return _ANSI.sub("", result.output)
 
 
 def alert(severity: Severity = Severity.CRITICAL, src: str = "10.0.0.66") -> Alert:
@@ -569,14 +582,14 @@ def test_pyscan_desktop_hands_over_to_the_launcher(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(desktop, "run_desktop", broken)
     result = CliRunner().invoke(cli, ["desktop"])
-    assert result.exit_code == 1 and "pywebview" in result.output
+    assert result.exit_code == 1 and "pywebview" in plain(result)
 
 
 def test_pyscan_server_refuses_unsafe_or_incomplete_options() -> None:
     every = CliRunner().invoke(cli, ["server", "--host", "0.0.0.0"])  # noqa: S104
-    assert every.exit_code == 2 and "--allow-host" in every.output
+    assert every.exit_code == 2 and "--allow-host" in plain(every)
     half = CliRunner().invoke(cli, ["server", "--tls-cert", "cert.pem"])
-    assert half.exit_code == 2 and "together" in half.output
+    assert half.exit_code == 2 and "together" in plain(half)
 
 
 def test_pyscan_server_serves_until_stopped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -590,6 +603,7 @@ def test_pyscan_server_serves_until_stopped(tmp_path: Path, monkeypatch: pytest.
 
     monkeypatch.setattr(runner, "serve_forever", fake_serve)
     result = CliRunner().invoke(cli, ["server", "--port", "0", "--data-dir", str(tmp_path)])
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 0, plain(result)
     assert served["mode"] is Mode.SERVER and served["port"] > 0
-    assert "/auth?token=" in result.output and "Keep that link private" in result.output
+    output = plain(result)
+    assert "/auth?token=" in output and "Keep that link private" in output

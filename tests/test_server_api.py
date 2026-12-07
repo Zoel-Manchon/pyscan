@@ -432,9 +432,11 @@ def test_a_capture_is_uploaded_paged_and_filtered(client: TestClient, tmp_path: 
     assert far["number"] == len(ot_traffic.build_frames())
     assert client.get(f"/api/v1/captures/{capture['id']}/packets/9999").status_code == 404
 
-    assert client.delete(f"/api/v1/captures/{capture['id']}").status_code == 204
+    removed = client.delete(f"/api/v1/captures/{capture['id']}")
+    assert removed.status_code == 204
     assert client.get("/api/v1/captures").json() == []
-    assert client.delete(f"/api/v1/captures/{capture['id']}").status_code == 404
+    again = client.delete(f"/api/v1/captures/{capture['id']}")
+    assert again.status_code == 404
 
 
 def test_an_upload_that_is_not_a_capture_is_refused_and_removed(client: TestClient, engine: Engine) -> None:
@@ -509,12 +511,16 @@ def test_alerts_are_forwarded_to_a_siem_destination(client: TestClient, udp_coll
     assert state["summary"]["state"] == "Forwarding"
 
     entry = state["destinations"][0]["id"]
-    assert client.patch(f"/api/v1/siem/destinations/{entry}", json={"enabled": False}).json()["enabled"] is False
+    paused = client.patch(f"/api/v1/siem/destinations/{entry}", json={"enabled": False})
+    assert paused.json()["enabled"] is False
     assert client.get("/api/v1/siem").json()["summary"]["state"] == "Off"
-    assert client.patch(f"/api/v1/siem/destinations/{entry}", json={"enabled": True}).status_code == 200
-    assert client.delete(f"/api/v1/siem/destinations/{entry}").status_code == 204
+    resumed = client.patch(f"/api/v1/siem/destinations/{entry}", json={"enabled": True})
+    assert resumed.status_code == 200
+    removed = client.delete(f"/api/v1/siem/destinations/{entry}")
+    assert removed.status_code == 204
     assert client.get("/api/v1/siem").json()["destinations"] == []
-    assert client.delete(f"/api/v1/siem/destinations/{entry}").status_code == 404
+    again = client.delete(f"/api/v1/siem/destinations/{entry}")
+    assert again.status_code == 404
 
 
 def test_a_siem_test_shows_the_exact_line(client: TestClient, udp_collector: Any) -> None:

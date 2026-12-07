@@ -383,7 +383,8 @@ def test_tcp_forwarding_sends_one_event_per_line(tcp_collector):
     forwarder = SiemForwarder.open(parse_destination(f"tcp://{host}:{port}"), Format.JSON)
     for _ in range(3):
         forwarder.submit(alert())
-    assert forwarder.close().sent == 3
+    report = forwarder.close()
+    assert report.sent == 3
     lines = tcp_collector.lines(3)
     assert len(lines) == 3 and tcp_collector.connections == 1
     body = lines[0].split(" - ", 1)[1]
@@ -418,7 +419,8 @@ def test_file_forwarding_appends_one_line_per_alert(tmp_path):
     for _ in range(2):  # a second run appends; it never truncates evidence
         forwarder = SiemForwarder.open(parse_destination(str(path)), Format.JSON)
         forwarder.submit(alert())
-        assert forwarder.close().sent == 1
+        report = forwarder.close()
+        assert report.sent == 1
     lines = path.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 2
     assert all(json.loads(line)["event"]["severity"] == 10 for line in lines)

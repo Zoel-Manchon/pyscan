@@ -9,6 +9,7 @@ needs the Content-Security-Policy loosened.
 from __future__ import annotations
 
 import re
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pyscan.server
@@ -84,9 +85,37 @@ def test_no_string_is_ever_parsed_as_html() -> None:
     assert found == []
 
 
+class _InlineCode(HTMLParser):
+    """Collects what the CSP would refuse: inline scripts, styles and handlers.
+
+    A parser, not a regex, so <SCRIPT>, attributes in any order and any case
+    are all seen the way a browser sees them.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.found: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        names = {name for name, _ in attrs}
+        if tag == "script" and "src" not in names:
+            self.found.append("<script> without src")
+        if tag == "style":
+            self.found.append("<style> element")
+        self.found += [f"{name}= on <{tag}>" for name in sorted(names) if name == "style" or name.startswith("on")]
+
+
 def test_the_page_needs_nothing_inline() -> None:
     html = (STATIC / "index.html").read_text(encoding="utf-8")
-    assert "style=" not in html
-    assert re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html) is None
-    assert re.search(r"\son[a-z]+=", html) is None
+    parser = _InlineCode()
+    parser.feed(html)
+    parser.close()
+    assert parser.found == []
     assert "__PYSCAN_SESSION__" in html  # where the per-launch key goes
+
+
+def test_the_inline_check_sees_what_a_browser_would_run() -> None:
+    parser = _InlineCode()
+    parser.feed('<SCRIPT>x()</SCRIPT><p OnClick="x()" STYLE="color:red"></p>')
+    parser.feed('<style></style><script src="a.js"></script>')
+    assert parser.found == ["<script> without src", "onclick= on <p>", "style= on <p>", "<style> element"]

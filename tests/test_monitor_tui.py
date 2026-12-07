@@ -114,6 +114,17 @@ async def _replay_to_the_end(app, pilot):
     assert app._state == "Capture finished"
 
 
+async def _until(pilot, condition, seconds=5.0):
+    """Pause until `condition()` holds, or the time is up.
+
+    A message such as Input.Changed is handled on a later turn of the loop;
+    one pause covers that on a laptop but not always on a loaded CI runner.
+    """
+    deadline = asyncio.get_running_loop().time() + seconds
+    while not condition() and asyncio.get_running_loop().time() < deadline:
+        await pilot.pause(0.05)
+
+
 async def _settle(app, pilot):
     """Let the forwarder drain and the faceplate's next poll draw it."""
     if app._forwarder is not None:
@@ -188,8 +199,9 @@ def test_a_destination_typed_into_the_faceplate_applies_on_enter(tmp_path):
             field = app.query_one("#siem-dest", Input)
             field.focus()
             field.value = "http://siem.example"
-            await pilot.pause()
-            assert "Press Enter" in str(app.query_one("#siem-hint", Static).content)
+            hint = app.query_one("#siem-hint", Static)
+            await _until(pilot, lambda: "Press Enter" in str(hint.content))
+            assert "Press Enter" in str(hint.content)
             await pilot.press("enter")
             await _settle(app, pilot)
             assert app._forwarder is None and app.query_one("#siem").has_class("-failing")
