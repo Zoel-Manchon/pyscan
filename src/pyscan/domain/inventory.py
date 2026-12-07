@@ -29,11 +29,12 @@ import ipaddress
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 from pyscan.domain import enip, modbus, s7comm
 from pyscan.domain.ot_detect import Alert, Severity
 from pyscan.domain.ot_operations import OpClass, is_reply, operations
-from pyscan.domain.ot_ports import from_server, ot_protocol, to_server
+from pyscan.domain.ot_ports import from_server, ot_protocol, protocol_for, to_server
 from pyscan.domain.oui import normalise, vendor_of
 from pyscan.domain.packet import Packet
 
@@ -349,3 +350,56 @@ def as_alert(change: Change, *, learned: bool) -> Alert:
         category="asset",
         key=(change.address, change.kind.value),
     )
+
+
+# ---------------------------------------------------------------------------
+# what the inventory knew, kept between runs
+# ---------------------------------------------------------------------------
+_IDENTITY_FIELDS = ("vendor", "product", "firmware", "serial")
+MAX_TEXT = 256  # longer than any identity a device states; a stored one is cut here
+
+
+def known_to_json(assets: Iterable[Asset]) -> dict[str, Any]:
+    """Each asset's protocols and identity: what a later run measures changes against."""
+    out: dict[str, Any] = {}
+    for asset in assets:
+        found = asset.identity
+        identity = None
+        if found is not None:
+            identity = {name: getattr(found, name) for name in _IDENTITY_FIELDS} | {"source": found.source}
+        out[asset.address] = {"protocols": sorted(asset.protocols), "identity": identity}
+    return out
+
+
+def known_from_json(data: object) -> dict[str, Known]:
+    """The reverse of `known_to_json`, for a file or a row nobody vouches for.
+
+    Malformed entries are skipped, never raised on: a damaged baseline file
+    costs the changes it would have caught, not the run.
+    """
+    if not isinstance(data, Mapping):
+        return {}
+    known: dict[str, Known] = {}
+    for address, entry in data.items():
+        if len(known) >= MAX_ASSETS:
+            break
+        if not isinstance(address, str) or not isinstance(entry, Mapping):
+            continue
+        names = entry.get("protocols")
+        protocols = frozenset(
+            protocol_for(name) for name in (names if isinstance(names, list) else ()) if isinstance(name, str)
+        )
+        known[address] = Known(protocols, _identity_from(entry.get("identity")))
+    return known
+
+
+def _identity_from(data: object) -> Identity | None:
+    if not isinstance(data, Mapping):
+        return None
+
+    def text(key: str) -> str | None:
+        value = data.get(key)
+        return value[:MAX_TEXT] if isinstance(value, str) and value else None
+
+    found = Identity(text("vendor"), text("product"), text("firmware"), text("serial"), text("source") or "")
+    return found if found.label or found.firmware else None

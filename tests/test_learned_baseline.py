@@ -128,7 +128,7 @@ def test_a_known_pair_doing_something_new_is_a_new_operation():
     stop = enip.build_send_rr_data(enip.build_request(0x07, enip.build_path(0x8E, 1)))
     [alert] = watcher.feed(packet(EWS, PLC, 44818, stop))
     assert (alert.severity, alert.technique.split()[0]) == (Severity.CRITICAL, "T0858")
-    assert "mode change this pair never did" in alert.summary
+    assert "a mode change, which this pair never sent" in alert.summary
 
     [write] = watcher.feed(packet(HMI, OUTSTATION, 20000, dnp3.build_frame(5)))
     assert (write.severity, write.technique.split()[0]) == (Severity.HIGH, "T0855")

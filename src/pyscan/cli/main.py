@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, TypeAlias
@@ -23,6 +24,7 @@ from pyscan.adapters.capture.pcap_writer import write_pcap
 from pyscan.adapters.discovery.tcp_ping import TcpPingDiscovery
 from pyscan.adapters.output import siem_console, theme
 from pyscan.adapters.output.alert_console import AlertConsoleSink
+from pyscan.adapters.output.baseline_table import BaselineTableSink
 from pyscan.adapters.output.csv_sink import CsvSink
 from pyscan.adapters.output.json_sink import JsonSink
 from pyscan.adapters.output.network_json import NetworkJsonSink
@@ -41,13 +43,16 @@ from pyscan.adapters.output.siem import (
 )
 from pyscan.adapters.output.table import TableSink
 from pyscan.adapters.strategies import available, get_strategy
+from pyscan.application.learn_service import LearnService
 from pyscan.application.monitor_service import MonitorService
 from pyscan.application.scan_service import ScanService
 from pyscan.application.sweep_service import SweepService
 from pyscan.cli.banner import render as render_banner
+from pyscan.domain.inventory import Inventory, Known, known_from_json
+from pyscan.domain.learned_baseline import Matrix, Watcher
 from pyscan.domain.models import Protocol, ScanTarget
 from pyscan.domain.ot_detect import Baseline, Detector, Severity
-from pyscan.domain.ot_traffic import build_frames
+from pyscan.domain.ot_traffic import HMI, LINE_PLC, OUTSTATION, PLC, RTU, build_frames, build_normal_frames
 from pyscan.domain.packet import Packet, decode
 from pyscan.domain.port_spec import parse_port_spec
 from pyscan.domain.ports import NetworkSink, ResultSink
@@ -63,6 +68,9 @@ DEFAULT_SWEEP_PORTS = (
     "21,22,23,25,53,80,110,111,135,139,143,443,445,"
     "993,995,1723,3306,3389,5432,5900,8080,8443"
 )
+
+# No baseline pyscan writes comes near this; a bigger file is not one of ours.
+MAX_BASELINE_BYTES = 64 * 1024 * 1024
 
 
 
@@ -322,10 +330,16 @@ def monitor(
         None, help="Capture to replay (omit with --live)."
     ),
     hmi: str = typer.Option(
-        "", "--hmi", help="Comma-separated address(es) of the legitimate HMI."
+        "", "--hmi", help="Comma-separated address(es) of the legitimate HMI (optional with --baseline)."
     ),
     plc: str = typer.Option(
         "", "--plc", help="Comma-separated PLC/RTU addresses (blank = every OT destination)."
+    ),
+    learned: Path | None = typer.Option(
+        None,
+        "--baseline",
+        metavar="FILE",
+        help="A baseline from `pyscan baseline learn`: also alarm on whatever departs from it.",
     ),
     live: bool = typer.Option(
         False, "--live", help="Watch an interface (root; on Windows/macOS also pyscan[live] and Npcap/libpcap)."
@@ -368,10 +382,14 @@ def monitor(
 ) -> None:
     """Watch OT traffic for unauthorised writes and control commands.
 
-    Reads Modbus/TCP, IEC 60870-5-104 and S7comm with the same pure codecs the
-    scanner uses, and rates every finding against a baseline of who is allowed
-    to drive the process. With --siem or --siem-file, every alert shown is also
-    sent to the SIEM, as CEF or as JSON with ECS field names.
+    Reads Modbus/TCP, IEC 60870-5-104, S7comm, DNP3 and EtherNet/IP with the
+    same pure codecs the scanner uses, and rates every finding against a
+    baseline of who is allowed to drive the process. With --baseline it also
+    alarms on a new talker pair, an operation a pair never did, a write from a
+    source that never wrote, and a new or changed device; without --hmi, the
+    stations the baseline learned stand in for it. With --siem or --siem-file,
+    every alert shown is also sent to the SIEM, as CEF or as JSON with ECS
+    field names.
     """
     try:
         floor = Severity(min_severity.upper())
@@ -385,6 +403,16 @@ def monitor(
         )
 
     baseline = Baseline.of(hmi, plc)
+    matrix: Matrix | None = None
+    known: dict[str, Known] = {}
+    if learned is not None:
+        matrix, known = _load_baseline(learned)
+        if not hmi.strip():
+            suggestion = matrix.suggest()
+            baseline = Baseline.of(suggestion.authorised, plc or suggestion.plcs)
+            stations = ", ".join(suggestion.authorised) or "none"
+            _out.print(theme.untrusted(f"No --hmi given: the baseline's own stations stand in for it ({stations}).",
+                                       theme.MUTED))
 
     if tui:
         live_source = _open_live(iface, bpf, backend) if live else None
@@ -396,12 +424,16 @@ def monitor(
             live_source,
             forwarder=forwarders[0] if forwarders else None,
             siem_format=siem_format or Format.CEF,
+            learned=matrix,
+            known=known,
         )
         return
 
     source = _open_live(iface, bpf, backend) if live else _read_capture(_require_capture(capture))
     forwarders = _open_forwarders(siem, siem_file, siem_format)
-    service = MonitorService(Detector(baseline=baseline), min_severity=floor)
+    watcher = Watcher(matrix) if matrix is not None else None
+    inventory = Inventory(known=known) if matrix is not None else None
+    service = MonitorService(Detector(baseline=baseline), min_severity=floor, inventory=inventory, watcher=watcher)
     console = AlertConsoleSink(console=_out)
     timeline: list[tuple[str, str, str]] = []
     try:
@@ -418,7 +450,7 @@ def monitor(
                 (
                     theme.clock(alert.ts),
                     alert.severity.value,
-                    f"{alert.protocol} {alert.src} -> {alert.dst}: {alert.summary}",
+                    f"{alert.protocol} {theme.route(alert)}: {alert.summary}",
                 )
             )
     except KeyboardInterrupt:
@@ -427,6 +459,11 @@ def monitor(
         # Give queued alerts a moment to go out, then count what did not.
         forwarded = [forwarder.close() for forwarder in forwarders]
     console.summary(service.detector)
+    if watcher is not None and inventory is not None:
+        learnt = Text("Learned baseline: ", style=theme.MUTED)
+        learnt.append(_plural(watcher.deviations, "deviation"), style=theme.STRONG)
+        learnt.append(f", {_plural(len(inventory.assets), 'asset')} seen")
+        _out.print(learnt)
     if forwarded:
         siem_console.forwarding_summary(_out, forwarded, theme.glyphs_for(_out))
 
@@ -440,19 +477,66 @@ def monitor(
 
 @app.command()
 def lab(
-    out: Path = typer.Argument(Path("capture.pcap"), help="Where to write the capture."),
+    out: Path = typer.Argument(Path("capture.pcap"), help="Where to write the attack."),
+    normal: Path | None = typer.Option(
+        None, "--normal", help="Where to write the normal shift (default: beside the attack, as NAME-normal.pcap)."
+    ),
 ) -> None:
-    """Generate a practice capture with an OT attack inside it.
+    """Generate practice captures: a normal shift, and the same plant under attack.
 
-    Baseline HMI polling, then a new talker, reconnaissance, Modbus writes and
-    an IEC-104 control command followed by STOPDT. Feed it to `pyscan monitor`
-    or open it in Wireshark.
+    The normal shift is the HMI polling Modbus, IEC-104, DNP3 and EtherNet/IP
+    devices and the engineering workstation reading identities: learn the
+    baseline from it. The attack adds a new talker, reconnaissance, Modbus and
+    CIP writes, an IEC-104 command followed by STOPDT, a CIP reset, DNP3
+    operate and restart commands, and an engineering workstation that writes
+    for the first time. Feed them to `pyscan baseline learn` and
+    `pyscan monitor`, or open them in Wireshark.
     """
-    frames = build_frames()
-    written = write_pcap(out, frames)
-    _done(f"{written} packets written to {out}")
-    _next_step("Watch the attack unfold", f"pyscan monitor {out} --hmi 10.10.30.10 --plc 10.10.30.21,10.10.40.7")
-    _next_step("Or open the command centre", f"pyscan monitor {out} --tui")
+    normal = normal or out.with_name(f"{out.stem}-normal{out.suffix or '.pcap'}")
+    written = write_pcap(out, build_frames())
+    shift = write_pcap(normal, build_normal_frames())
+    _done(f"{written} packets written to {out}, and a normal shift of {shift} to {normal}")
+    _next_step("Learn the normal shift", f"pyscan baseline learn {normal} --out baseline.json")
+    _next_step("Catch the attack against it", f"pyscan monitor {out} --baseline baseline.json")
+    _next_step("Or with the rules alone", f"pyscan monitor {out} --hmi {HMI} --plc {PLC},{LINE_PLC},{RTU},{OUTSTATION}")
+    _next_step("Or open the command centre", f"pyscan monitor {out} --baseline baseline.json --tui")
+
+
+baseline_app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    help="Learn who talks to whom on the OT network, then alarm on whatever departs from it.",
+)
+app.add_typer(baseline_app, name="baseline")
+
+
+@baseline_app.command("learn")
+def baseline_learn(
+    capture: Path = typer.Argument(..., help="A capture of normal operation, with no maintenance in it."),
+    out: Path = typer.Option(Path("baseline.json"), "--out", "-o", help="Where to write the baseline."),
+) -> None:
+    """Learn the communication matrix from a capture of normal operation.
+
+    Each source, destination, protocol and class of operation seen (read,
+    write, program, mode change, diagnostics) becomes an edge. `pyscan monitor
+    --baseline` then alarms on a new talker pair, an operation a pair never
+    did, and a write from a source that never wrote. It also suggests the
+    HMI, the engineering workstation and the PLCs from what each address did,
+    and keeps the devices it saw, so a new or changed one stands out.
+    """
+    service = LearnService()
+    with _working(f"Learning from {capture.name}"):
+        matrix = service.run(_read_capture(capture))
+    if not matrix.edges:
+        _fail(f"No OT traffic was seen in {capture}: there is nothing to learn.")
+    try:
+        out.write_text(json.dumps(service.baseline_file(), indent=1, sort_keys=True), encoding="utf-8")
+    except OSError as exc:
+        _fail(f"Cannot write {out}: {exc.strerror or exc}.")
+    BaselineTableSink(_out).emit(matrix, matrix.suggest(), service.inventory.assets)
+    _out.print()
+    _done(f"Baseline written to {out}")
+    _next_step("Watch for whatever departs from it", f"pyscan monitor CAPTURE --baseline {out}")
 
 
 siem_app = typer.Typer(
@@ -665,6 +749,23 @@ def _run_sniff_tui(source: FrameSource, title_text: str) -> None:
     run_sniff_tui(source, title_text)
 
 
+def _load_baseline(path: Path) -> tuple[Matrix, dict[str, Known]]:
+    """A baseline file's matrix and the assets learned beside it, or one clean error."""
+    try:
+        if path.stat().st_size > MAX_BASELINE_BYTES:
+            raise ValueError("it is larger than any baseline pyscan writes")
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:  # a JSON or encoding error is a ValueError
+        raise typer.BadParameter(f"Cannot read {path}: {exc}.", param_hint="--baseline") from exc
+    matrix = Matrix.from_json(data)
+    if not matrix.edges:
+        raise typer.BadParameter(
+            f"{path} holds no learned baseline. Learn one with: pyscan baseline learn CAPTURE",
+            param_hint="--baseline",
+        )
+    return matrix, known_from_json(data.get("assets") if isinstance(data, dict) else None)
+
+
 def _destination(text: str, *, allow_file: bool, option: str) -> Destination:
     try:
         return parse_destination(text, allow_file=allow_file)
@@ -698,6 +799,8 @@ def _run_monitor_tui(
     *,
     forwarder: SiemForwarder | None = None,
     siem_format: Format = Format.CEF,
+    learned: Matrix | None = None,
+    known: dict[str, Known] | None = None,
 ) -> None:
     try:
         from pyscan.adapters.output.monitor_tui import run_monitor_tui
@@ -707,7 +810,14 @@ def _run_monitor_tui(
         _fail("the TUI needs textual. Install:  pip install 'pyscan[tui]'")
         return
     run_monitor_tui(
-        baseline, capture=capture, iface=iface, source=source, forwarder=forwarder, siem_format=siem_format
+        baseline,
+        capture=capture,
+        iface=iface,
+        source=source,
+        forwarder=forwarder,
+        siem_format=siem_format,
+        learned=learned,
+        known=known,
     )
 
 

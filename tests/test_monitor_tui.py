@@ -15,8 +15,11 @@ from textual.widgets import DataTable, Input, RichLog, Static  # noqa: E402
 
 from pyscan.adapters.capture.pcap_writer import write_pcap  # noqa: E402
 from pyscan.adapters.output.monitor_tui import MonitorApp  # noqa: E402
+from pyscan.application.learn_service import LearnService  # noqa: E402
+from pyscan.domain.inventory import known_from_json  # noqa: E402
 from pyscan.domain.ot_detect import Baseline, Severity  # noqa: E402
-from pyscan.domain.ot_traffic import build_frames  # noqa: E402
+from pyscan.domain.ot_traffic import build_frames, build_normal_frames  # noqa: E402
+from pyscan.domain.packet import LINKTYPE_ETHERNET  # noqa: E402
 
 
 @pytest.fixture
@@ -156,6 +159,27 @@ def test_the_faceplate_counts_every_alert_it_forwards(lab_capture, tmp_path):
 
     asyncio.run(drive())
     assert len(out.read_text(encoding="utf-8").splitlines()) == sum(app._counts.values())
+
+
+def test_the_command_centre_watches_a_learned_baseline(lab_capture):
+    service = LearnService()
+    matrix = service.run((ts, LINKTYPE_ETHERNET, raw) for ts, raw in build_normal_frames())
+    known = known_from_json(service.baseline_file()["assets"])
+    suggestion = matrix.suggest()
+    app = MonitorApp(Baseline.of(suggestion.authorised, suggestion.plcs), capture=lab_capture,
+                     learned=matrix, known=known)
+
+    async def drive():
+        async with app.run_test(size=(140, 44)) as pilot:
+            await _replay_to_the_end(app, pilot)
+            assert app._service is not None and app._service.watcher is not None
+            assert app._service.watcher.deviations > 0
+            assert app._service.inventory is not None and "10.10.30.142" in app._service.inventory.assets
+            # The engineering workstation is authorised, so only the learned
+            # baseline sees that it wrote for the first time.
+            assert any("never wrote" in detail for _, _, detail in app._timeline)
+
+    asyncio.run(drive())
 
 
 class Refusing:

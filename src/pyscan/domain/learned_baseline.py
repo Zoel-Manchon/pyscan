@@ -256,6 +256,16 @@ _NOTABLE: dict[OpClass, Severity] = {
     OpClass.DIAGNOSTICS: Severity.MEDIUM,
 }
 
+# How a deviation's summary names each class of operation.
+_NOUNS: dict[OpClass, str] = {
+    OpClass.WRITE: "a write",
+    OpClass.PROGRAM: "a program transfer",
+    OpClass.MODE: "a mode change",
+    OpClass.DIAGNOSTICS: "a diagnostic request",
+    OpClass.READ: "a read",
+    OpClass.OTHER: "a request",
+}
+
 
 @dataclass
 class Watcher:
@@ -322,7 +332,7 @@ def _describe(kind: DeviationKind, edge: Edge, name: str) -> tuple[Severity, str
     severity = _NOTABLE.get(edge.op, Severity.MEDIUM)
     return (
         severity,
-        f"{lead}: a {edge.op.value} this pair never did - {name}",
+        f"{lead}: {_NOUNS[edge.op]}, which this pair never sent - {name}",
         DEVIATION_TECHNIQUES.get(edge.op.value, DEVIATION_TECHNIQUES["new pair"]),
         "A known talker doing something new. Ask its owner whether it was planned; if it was, "
         "accept it into the baseline.",

@@ -36,16 +36,17 @@ from pyscan.adapters.output.incident_report import build_report
 from pyscan.adapters.output.sanitize import safe_text
 from pyscan.adapters.output.theme import clock
 from pyscan.adapters.strategies import available, get_strategy
+from pyscan.application.learn_service import LearnService
 from pyscan.application.monitor_service import MonitorService
 from pyscan.application.scan_service import ScanService
 from pyscan.application.sweep_service import SweepService
 from pyscan.domain import ot_traffic
-from pyscan.domain.inventory import Asset, Change, Identity, Inventory, Known
-from pyscan.domain.learned_baseline import Learner, Matrix, Suggestion, Watcher, edge_from_key
+from pyscan.domain.inventory import Asset, Change, Inventory, known_from_json
+from pyscan.domain.learned_baseline import Matrix, Suggestion, Watcher, edge_from_key
 from pyscan.domain.models import PortResult, PortState, ScanReport, ScanTarget
 from pyscan.domain.ot_detect import Alert, Baseline, Detector, Severity
 from pyscan.domain.ot_ports import SERVICE_PROTOCOLS, all_port_numbers, port_name, protocol_for
-from pyscan.domain.packet import decode, link_addresses
+from pyscan.domain.packet import decode
 from pyscan.domain.port_spec import parse_port_spec
 from pyscan.domain.ports import HostDiscovery, ScanStrategy
 from pyscan.domain.targets import expand_targets
@@ -530,14 +531,7 @@ class Engine:
     # -- the passive inventory ----------------------------------------------
     def _inventory(self) -> Inventory:
         """An inventory that knows what the store knows, so it reports only what changed."""
-        known: dict[str, Known] = {}
-        for address, row in self.store.known_assets().items():
-            identity = row.get("identity")
-            known[address] = Known(
-                protocols=frozenset(protocol_for(str(name)) for name in row.get("protocols") or ()),
-                identity=_identity(identity) if isinstance(identity, dict) else None,
-            )
-        return Inventory(known=known)
+        return Inventory(known=known_from_json(self.store.known_assets()))
 
     def _save_inventory(self, inventory: Inventory, run_id: int) -> None:
         changes, touched = inventory.take()
@@ -620,39 +614,35 @@ class Engine:
         params["note"] = note
         close_source = _closer(source)
 
-        inventory = self._inventory()
+        service = LearnService(self._inventory())
+        learner = service.learner
 
         def work(job: Job) -> dict[str, Any]:
-            # Learning also takes stock: the devices of a normal shift are no
-            # longer "new" when the next run sees them.
-            learner = Learner()
-            counters = {"frames": 0}
             progress = _Throttle(PROGRESS_SECONDS)
             ends = time.monotonic() + deadline if deadline is not None else None
 
             def publish(force: bool = False) -> None:
                 if progress(force=force):
-                    self.bus.publish("run.progress", {"id": job.run_id, "kind": "learn", "frames": counters["frames"],
+                    self.bus.publish("run.progress", {"id": job.run_id, "kind": "learn", "frames": service.frames,
                                                       "packets": learner.packets, "edges": len(learner.edges)})
 
-            try:
+            def stop() -> bool:
+                return job.cancelled() or (ends is not None and time.monotonic() >= ends)
+
+            def frames() -> Iterator[Frame | None]:
                 for item in source:
-                    if job.cancelled() or (ends is not None and time.monotonic() >= ends):
-                        break
-                    if item is not None:
-                        ts, linktype, raw = item
-                        counters["frames"] += 1
-                        packet = decode(raw, linktype, ts)
-                        learner.observe(packet)
-                        inventory.observe(packet, link_addresses(raw, linktype))
-                    if item is None or not counters["frames"] % 256:
+                    yield item
+                    if item is None or not service.frames % 256:
                         publish()
+
+            try:
+                service.run(frames(), cancelled=stop)
             finally:
                 close_source()
             publish(force=True)
-            self._save_inventory(inventory, job.run_id)
-            summary = {"frames": counters["frames"], "packets": learner.packets, "edges": len(learner.edges),
-                       "dropped": learner.dropped, "assets": len(inventory.assets)}
+            self._save_inventory(service.inventory, job.run_id)
+            summary = {"frames": service.frames, "packets": learner.packets, "edges": len(learner.edges),
+                       "dropped": learner.dropped, "assets": len(service.inventory.assets)}
             if job.cancelled():
                 return {**summary, "version": None}
             if not learner.edges:
@@ -1096,14 +1086,6 @@ def _closer(source: object) -> Callable[[], None]:
                 method()
 
     return close
-
-
-def _identity(data: dict[str, Any]) -> Identity:
-    def text(key: str) -> str | None:
-        value = data.get(key)
-        return str(value) if value is not None else None
-
-    return Identity(text("vendor"), text("product"), text("firmware"), text("serial"), str(data.get("source") or ""))
 
 
 def _change_row(change: Change) -> Row:

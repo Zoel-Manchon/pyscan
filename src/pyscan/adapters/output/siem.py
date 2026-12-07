@@ -130,9 +130,12 @@ def signature_id(alert: Alert) -> str:
 
     `Modbus-T0855-T0836` names an unauthorised Modbus write the same way every
     time; the summary beside it carries what changes, such as the function code.
+    A deviation from the learned baseline and an inventory change say so first
+    (`deviation-Modbus-T0855`), so a rule never fires on the wrong class.
     """
     ids = [tid for tid, _ in split_techniques(alert.technique)]
-    return "-".join([alert.protocol, *ids]) if ids else f"{alert.protocol}-unmapped"
+    name = "-".join([alert.protocol, *ids]) if ids else f"{alert.protocol}-unmapped"
+    return name if alert.category == "rule" else f"{alert.category}-{name}"
 
 
 def _clean(alert: Alert) -> Alert:
@@ -166,7 +169,13 @@ def _iso(ts: float) -> str:
 
 
 def _address(ipv4_key: str, ipv6_key: str, ipv6_label: str, value: str) -> list[tuple[str, str]]:
-    """CEF types src and dst as IPv4; an IPv6 address goes in its own field."""
+    """CEF types src and dst as IPv4; an IPv6 address goes in its own field.
+
+    An inventory change is about one device and has no destination: an empty
+    address is left out rather than sent as a value no parser would accept.
+    """
+    if not value:
+        return []
     if ":" in value:
         return [(f"{ipv6_key}Label", ipv6_label), (ipv6_key, value)]
     return [(ipv4_key, value)]
@@ -183,7 +192,7 @@ def to_cef(alert: Alert, *, now: float | None = None, signature: str | None = No
     extension: list[tuple[str, str]] = [("rt", str(int(_event_time(clean, now) * 1000)))]
     extension += _address("src", "c6a2", "Source IPv6 Address", clean.src)
     extension += _address("dst", "c6a3", "Destination IPv6 Address", clean.dst)
-    extension += [("app", clean.protocol), ("msg", clean.summary)]
+    extension += [("app", clean.protocol), ("cat", clean.category), ("msg", clean.summary)]
     # Custom strings keep fixed numbers, so a SIEM's field mapping never moves.
     for number, label, value in (
         (1, "ATT&CK technique", ",".join(ids)),
@@ -213,7 +222,7 @@ def to_json(alert: Alert, *, now: float | None = None, signature: str | None = N
         },
         "rule": {"id": signature or signature_id(clean)},
         "source": {"ip": clean.src},
-        "destination": {"ip": clean.dst},
+        **({"destination": {"ip": clean.dst}} if clean.dst else {}),
         "network": {"protocol": clean.protocol.lower()},  # ECS keeps protocol names lowercase
         "threat": {
             "framework": FRAMEWORK,
@@ -223,7 +232,8 @@ def to_json(alert: Alert, *, now: float | None = None, signature: str | None = N
         "observer": {"vendor": VENDOR, "product": PRODUCT, "version": __version__, "type": "ids"},
         # ECS has no field for the priority word or for advice; custom fields
         # live under the product's own name, as ECS asks.
-        "pyscan": {"severity": clean.severity.value, "recommended_action": clean.action},
+        "pyscan": {"severity": clean.severity.value, "category": clean.category,
+                   "recommended_action": clean.action},
     }
     # ASCII only: the line then means the same thing whatever a relay assumes
     # about its encoding.

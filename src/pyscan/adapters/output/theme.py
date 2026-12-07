@@ -213,6 +213,11 @@ class Trimmed:
             yield Segment.line()
 
 
+def route(alert: Alert) -> str:
+    """Who talked to whom, as plain text; an inventory alarm names only its device."""
+    return f"{alert.src} -> {alert.dst}" if alert.dst else alert.src
+
+
 def alert_block(alert: Alert, clock: str, glyphs: Glyphs = UNICODE) -> Trimmed:
     """One alert as an alarm-list entry, shared by the console and the TUI.
 
@@ -223,14 +228,16 @@ def alert_block(alert: Alert, clock: str, glyphs: Glyphs = UNICODE) -> Trimmed:
     body.append(clock, style=MUTED)
     body.append("  ")
     body.append(safe_text(alert.src), style=STRONG)
-    body.append(f" {glyphs.arrow} ", style=MUTED)
-    body.append(safe_text(alert.dst), style=STRONG)
+    if alert.dst:  # an inventory alarm is about one device, not a conversation
+        body.append(f" {glyphs.arrow} ", style=MUTED)
+        body.append(safe_text(alert.dst), style=STRONG)
     body.append("  ")
     body.append(safe_text(alert.protocol), style=ACCENT)
     body.append("  ")
     body.append(safe_text(alert.summary))
-    body.append("\nATT&CK: ", style=MUTED)
-    body.append(safe_text(alert.technique))
+    if alert.technique:
+        body.append("\nATT&CK: ", style=MUTED)
+        body.append(safe_text(alert.technique))
     body.append("\nAction: ", style=MUTED)
     body.append(safe_text(alert.action), style=STRONG if alert.severity is Severity.CRITICAL else "")
 

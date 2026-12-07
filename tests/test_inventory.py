@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import struct
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from pyscan.domain import dnp3, enip, iec104, oui, s7comm
 from pyscan.domain.inventory import (
     MAX_ASSETS,
+    MAX_TEXT,
     ChangeKind,
     Identity,
     Inventory,
@@ -18,6 +20,8 @@ from pyscan.domain.inventory import (
     identity_of,
     infer_role,
     is_unicast,
+    known_from_json,
+    known_to_json,
 )
 from pyscan.domain.ot_detect import Severity
 from pyscan.domain.ot_operations import OpClass, is_reply, operations
@@ -235,6 +239,36 @@ def test_changes_are_measured_against_what_was_known_before():
 
     [change] = inventory.observe(packet(PLC, HMI, 502, 50000, b"\x00\x01\x00\x00\x00\x03\x01\x03\x00"))
     assert (change.kind, change.protocol, change.before) == (ChangeKind.NEW_PROTOCOL, "Modbus", "S7comm")
+
+
+def test_what_the_inventory_knew_is_kept_as_json_and_read_back_warily():
+    inventory = Inventory()
+    inventory.observe(packet(PLC, EWS, 102, 50000, s7comm.build_szl_response("6ES7 315-2EH14-0AB0", (3, 2, 6))))
+    inventory.observe(packet(HMI, PLC, 50000, 502, modbus_request(3)))
+    known = known_from_json(json.loads(json.dumps(known_to_json(inventory.assets.values()))))
+    assert known[HMI] == Known(frozenset({"Modbus"}), None)
+    assert known[PLC].protocols == {"S7comm"}
+    assert known[PLC].identity is not None and known[PLC].identity.firmware == "V3.2.6"
+
+    # A firmware change is caught against what the file kept.
+    later = Inventory(known=known)
+    upgraded = s7comm.build_szl_response("6ES7 315-2EH14-0AB0", (3, 3, 0))
+    [change] = later.observe(packet(PLC, EWS, 102, 50000, upgraded))
+    assert (change.kind, change.before, change.after) == (ChangeKind.FIRMWARE, "V3.2.6", "V3.3.0")
+
+    damaged = {
+        "10.0.0.1": "junk",
+        "10.0.0.2": {"protocols": "Modbus", "identity": ["x"]},
+        "10.0.0.3": {"protocols": ["modbus", 5], "identity": {"vendor": "x" * 1000, "product": 9}},
+        "10.0.0.4": {"identity": {"source": "S7 SZL 0x0011"}},
+    }
+    known = known_from_json(damaged)
+    assert set(known) == {"10.0.0.2", "10.0.0.3", "10.0.0.4"}
+    assert known["10.0.0.2"] == Known() and known["10.0.0.4"] == Known()
+    assert known["10.0.0.3"].protocols == {"Modbus"}
+    assert known["10.0.0.3"].identity is not None and len(known["10.0.0.3"].identity.vendor or "") == MAX_TEXT
+    assert known_from_json(None) == {} and known_from_json([1, 2]) == {}
+    assert len(known_from_json({f"10.1.{n // 256}.{n % 256}": {} for n in range(MAX_ASSETS + 5)})) == MAX_ASSETS
 
 
 def test_an_asset_new_in_this_run_raises_no_protocol_change():

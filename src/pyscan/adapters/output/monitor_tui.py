@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -70,6 +70,8 @@ from pyscan.adapters.output.siem import (
     send_test,
 )
 from pyscan.application.monitor_service import MonitorService
+from pyscan.domain.inventory import Inventory, Known
+from pyscan.domain.learned_baseline import Matrix, Watcher
 from pyscan.domain.ot_detect import Alert, Baseline, Detector, Severity
 
 Frame = tuple[float, int, bytes]
@@ -438,9 +440,15 @@ class MonitorApp(App[None]):
         source: FrameSource | None = None,
         forwarder: SiemForwarder | None = None,
         siem_format: Format = Format.CEF,
+        learned: Matrix | None = None,
+        known: Mapping[str, Known] | None = None,
     ) -> None:
         super().__init__()
         self._baseline = baseline
+        # A learned baseline: each run gets its own watcher and inventory, so
+        # a deviation is raised once per run, not once per session.
+        self._learned = learned
+        self._known = dict(known or {})
         self._capture = capture
         self._iface = iface or "eth0"
         self._iface_label = iface or "every interface"
@@ -570,7 +578,7 @@ class MonitorApp(App[None]):
         self._counts[alert.severity] += 1
         self.add_event(
             alert.severity.value,
-            f"{alert.protocol} {alert.src} -> {alert.dst}: {alert.summary}",
+            f"{alert.protocol} {theme.route(alert)}: {alert.summary}",
             when=theme.clock(alert.ts) if alert.ts else None,
         )
         self._refresh_panel()
@@ -618,7 +626,9 @@ class MonitorApp(App[None]):
             self.query_one("#hmi", Input).value,
             self.query_one("#plcs", Input).value,
         )
-        self._service = MonitorService(Detector(baseline=baseline))
+        watcher = Watcher(self._learned) if self._learned is not None else None
+        inventory = Inventory(known=self._known) if self._learned is not None else None
+        self._service = MonitorService(Detector(baseline=baseline), inventory=inventory, watcher=watcher)
         return self._service
 
     def _start(self, source: FrameSource, state: str) -> None:
@@ -838,7 +848,16 @@ def run_monitor_tui(
     source: FrameSource | None = None,
     forwarder: SiemForwarder | None = None,
     siem_format: Format = Format.CEF,
+    learned: Matrix | None = None,
+    known: Mapping[str, Known] | None = None,
 ) -> None:
     MonitorApp(
-        baseline, capture=capture, iface=iface, source=source, forwarder=forwarder, siem_format=siem_format
+        baseline,
+        capture=capture,
+        iface=iface,
+        source=source,
+        forwarder=forwarder,
+        siem_format=siem_format,
+        learned=learned,
+        known=known,
     ).run()
