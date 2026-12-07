@@ -21,6 +21,7 @@ from starlette.websockets import WebSocketDisconnect  # noqa: E402
 
 from pyscan.adapters.capture.pcap_writer import write_pcap  # noqa: E402
 from pyscan.domain import ot_traffic  # noqa: E402
+from pyscan.domain.ot_detect import Alert, Severity  # noqa: E402
 from pyscan.server.api import Console  # noqa: E402
 from pyscan.server.config import Mode, ServerConfig  # noqa: E402
 from pyscan.server.engine import Engine  # noqa: E402
@@ -96,7 +97,7 @@ def test_the_right_token_is_let_in(client: TestClient) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["version"] and body["mode"] == "desktop"
-    assert body["schema"] == 1
+    assert body["schema"] == 2
     assert "Modbus" in body["captures"]["protocols"] and body["captures"]["local_files"] is True
 
 
@@ -269,6 +270,7 @@ def test_the_lab_names_its_baseline_and_its_newest_capture(client: TestClient) -
     made = lab_capture(client)
     after = client.get("/api/v1/lab").json()
     assert after["capture"]["id"] == made["capture"]["id"]
+    assert after["normal"]["id"] == made["normal"]["id"] and after["learned"] is False
     assert (after["hmi"], after["plcs"]) == (made["hmi"], made["plcs"])
 
 
@@ -358,6 +360,161 @@ def test_the_baseline_is_kept(client: TestClient) -> None:
     saved = client.put("/api/v1/baseline", json={"hmi": " 10.0.0.2, 10.0.0.1 ", "plcs": "10.0.0.9"}).json()
     assert saved == {"hmi": "10.0.0.1,10.0.0.2", "plcs": "10.0.0.9"}
     assert client.get("/api/v1/baseline").json() == saved
+
+
+# ---------------------------------------------------------------------------
+# the passive inventory and the learned baseline
+# ---------------------------------------------------------------------------
+LAB_PLCS = {ot_traffic.PLC, ot_traffic.LINE_PLC, ot_traffic.RTU, ot_traffic.OUTSTATION}
+
+
+def learn_lab(client: TestClient) -> dict[str, Any]:
+    lab = lab_capture(client)
+    started = client.post("/api/v1/baselines/learn", json={"capture_id": lab["normal"]["id"], "note": "Normal shift"})
+    assert started.status_code == 201, started.text
+    run = wait_for_run(client, started.json()["id"])
+    assert run["status"] == "done", run
+    return {**lab, "run": run}
+
+
+def replay_learned(client: TestClient) -> dict[str, Any]:
+    lab = learn_lab(client)
+    # No HMI given: the learned baseline's suggestion stands in for it.
+    started = client.post("/api/v1/monitor/replay", json={"capture_id": lab["capture"]["id"]})
+    assert started.status_code == 201, started.text
+    run = wait_for_run(client, started.json()["id"])
+    assert run["status"] == "done", run
+    return run
+
+
+def test_a_baseline_is_learned_from_the_normal_shift(client: TestClient) -> None:
+    assert client.get("/api/v1/baselines").json() == {"versions": [], "learning": [], "current": None}
+    assert client.get("/api/v1/baselines/1").status_code == 404
+    lab = learn_lab(client)
+    assert lab["normal"]["name"].startswith("Lab normal shift")
+    assert lab["run"]["kind"] == "learn"
+    assert (lab["run"]["summary"]["version"], lab["run"]["summary"]["edges"]) == (1, 13)
+
+    learned = client.get("/api/v1/baselines").json()
+    assert [version["version"] for version in learned["versions"]] == [1]
+    current = learned["current"]
+    assert (current["note"], current["edges"], current["author"]) == ("Normal shift", 13, "local operator")
+    assert current["origin"] == f"capture {lab['normal']['name']}"
+    suggestion = current["suggestion"]
+    assert suggestion["hmi"] == [ot_traffic.HMI] and suggestion["engineering"] == [ot_traffic.EWS]
+    assert set(suggestion["plcs"]) == LAB_PLCS and suggestion["evidence"][ot_traffic.HMI]
+
+    matrix = client.get("/api/v1/baselines/1").json()
+    assert len(matrix["edges"]) == 13 and all(edge["count"] > 0 for edge in matrix["edges"])
+    assert {edge["protocol"] for edge in matrix["edges"]} >= {"Modbus", "DNP3", "EtherNet/IP"}
+    assert client.get("/api/v1/baselines/2").status_code == 404
+    assert client.get("/api/v1/lab").json()["learned"] is True
+
+    actions = [entry["action"] for entry in client.get("/api/v1/audit").json()]
+    assert "baseline.learn.start" in actions and "baseline.learn" in actions
+    assert any(entry["kind"] == "Baseline" for entry in client.get("/api/v1/timeline").json())
+
+    # Learning took stock of the shift's devices too.
+    assets = {asset["address"]: asset for asset in client.get("/api/v1/assets").json()}
+    assert set(assets) >= LAB_PLCS | {ot_traffic.HMI, ot_traffic.EWS}
+    plc = assets[ot_traffic.PLC]
+    assert plc["role"] == "PLC" and "Schneider" in plc["vendor"]
+    assert plc["identity"]["product"] == "BMX P34 2020" and plc["sources"]["identity"] == ["passive"]
+    assert assets[ot_traffic.EWS]["role"] == "Engineering workstation"
+    assert assets[ot_traffic.LINE_PLC]["identity"]["product"] == "1756-L83E/B"
+
+
+def test_learning_needs_ot_traffic_and_a_sane_window(client: TestClient, tmp_path: Path) -> None:
+    # A capture with only an ARP frame in it has nothing to learn from.
+    arp = bytes.fromhex("ffffffffffff" "001122334455" "0806") + bytes(28)
+    path = tmp_path / "arp.pcap"
+    write_pcap(path, [(1.0, arp)])
+    capture = client.post("/api/v1/captures/open", json={"path": str(path)})
+    assert capture.status_code == 201, capture.text
+    started = client.post("/api/v1/baselines/learn", json={"capture_id": capture.json()["id"]})
+    run = wait_for_run(client, started.json()["id"])
+    assert run["status"] == "failed" and "nothing to learn" in run["error"]
+    assert client.get("/api/v1/baselines").json()["current"] is None
+
+    too_short = client.post("/api/v1/baselines/learn", json={"seconds": 5})
+    assert too_short.status_code == 400 and "Learn from the wire" in too_short.json()["detail"]
+    assert client.post("/api/v1/baselines/learn", json={"seconds": 0}).status_code == 422
+    assert client.post("/api/v1/baselines/learn", json={"capture_id": 999}).status_code == 404
+
+
+def test_a_replay_against_the_learned_baseline_catches_what_is_new(client: TestClient) -> None:
+    run = replay_learned(client)
+    assert run["params"]["learned_version"] == 1
+    assert run["params"]["hmi"] == sorted([ot_traffic.HMI, ot_traffic.EWS])
+    assert run["summary"]["deviations"] > 0 and run["summary"]["learned_version"] == 1
+    # The operator's saved baseline is left as it was.
+    assert client.get("/api/v1/baseline").json()["hmi"] != run["params"]["hmi"]
+
+    deviations = client.get("/api/v1/alerts", params={"category": "deviation"}).json()
+    assert deviations and all(alert["category"] == "deviation" and alert["key"] for alert in deviations)
+    # The engineering workstation never wrote during the normal shift.
+    assert any(alert["src"] == ot_traffic.EWS and alert["severity"] == "CRITICAL" for alert in deviations)
+    assert any(alert["src"] == ot_traffic.ATTACKER for alert in deviations)
+
+    assets = client.get("/api/v1/alerts", params={"category": "asset"}).json()
+    new = [alert for alert in assets if alert["src"] == ot_traffic.ATTACKER]
+    assert new and new[0]["severity"] == "MEDIUM"  # a new device, once there is a baseline to know better
+    rules = client.get("/api/v1/alerts", params={"category": "rule"}).json()
+    assert rules and all(alert["category"] == "rule" for alert in rules)
+    assert client.get("/api/v1/alerts", params={"category": "other"}).status_code == 422
+
+    changes = [change for change in client.get("/api/v1/assets/changes").json() if change["run_id"] == run["id"]]
+    assert any(change["address"] == ot_traffic.ATTACKER and change["kind"] == "new asset" for change in changes)
+    # Devices the normal shift already showed are not new to the replay.
+    assert not any(change["address"] == ot_traffic.HMI for change in changes)
+    mine = client.get("/api/v1/assets/changes", params={"address": ot_traffic.ATTACKER}).json()
+    assert mine and {change["address"] for change in mine} == {ot_traffic.ATTACKER}
+
+
+def test_a_deviation_is_accepted_only_once_confirmed(client: TestClient) -> None:
+    replay_learned(client)
+    deviations = client.get("/api/v1/alerts", params={"category": "deviation"}).json()
+    first_write = next(alert for alert in deviations if alert["src"] == ot_traffic.EWS)
+
+    asked = client.post(f"/api/v1/alerts/{first_write['id']}/accept", json={})
+    assert asked.status_code == 428
+    plan = asked.json()["plan"]
+    assert plan["what"] == "accept" and (plan["from_version"], plan["to_version"]) == (1, 2)
+    assert plan["edge"]["src"] == ot_traffic.EWS and plan["alert"] == first_write["id"]
+    assert client.get("/api/v1/baselines").json()["current"]["version"] == 1
+
+    done = client.post(f"/api/v1/alerts/{first_write['id']}/accept", json={"confirmed": True})
+    assert done.status_code == 200, done.text
+    assert done.json() == {"version": 2, "closed": [first_write["id"]]}
+    assert client.get(f"/api/v1/alerts/{first_write['id']}").json()["state"] == "closed"
+    accepted = next(entry for entry in client.get("/api/v1/audit").json() if entry["action"] == "baseline.accept")
+    assert accepted["target"] == "version 2"
+    edges = client.get("/api/v1/baselines/2").json()["edges"]
+    assert any(edge["src"] == ot_traffic.EWS and edge["op"] == plan["edge"]["op"] for edge in edges)
+    assert len(edges) == 14
+
+    # The edge is in the baseline now: accepting again changes nothing.
+    again = client.post(f"/api/v1/alerts/{first_write['id']}/accept", json={"confirmed": True})
+    assert again.json() == {"version": 2, "closed": []}
+    assert [v["version"] for v in client.get("/api/v1/baselines").json()["versions"]] == [2, 1]
+
+
+def test_only_a_deviation_can_be_accepted(client: TestClient, engine: Engine) -> None:
+    assert client.post("/api/v1/alerts/999/accept", json={"confirmed": True}).status_code == 404
+    rule = Alert(1.0, Severity.HIGH, "10.0.0.66", "10.0.0.2", "Modbus", "Write", "T0855", "Isolate")
+    loose = Alert(1.0, Severity.HIGH, "10.0.0.66", "10.0.0.2", "Modbus", "New pair", "T0846", "Check",
+                  category="deviation", key=("10.0.0.66", "10.0.0.2", "Modbus", "write"))
+    keyless = Alert(1.0, Severity.HIGH, "10.0.0.66", "10.0.0.2", "Modbus", "Odd", "T0846", "Check",
+                    category="deviation")
+    rule_id, loose_id, keyless_id = (row["id"] for row in engine.store.add_alerts(None, [rule, loose, keyless]))
+
+    refused = client.post(f"/api/v1/alerts/{rule_id}/accept", json={"confirmed": True})
+    assert refused.status_code == 400 and "Only a deviation" in refused.json()["detail"]
+    keyless_refused = client.post(f"/api/v1/alerts/{keyless_id}/accept", json={"confirmed": True})
+    assert keyless_refused.status_code == 400 and "talker pair" in keyless_refused.json()["detail"]
+    no_baseline = client.post(f"/api/v1/alerts/{loose_id}/accept", json={"confirmed": True})
+    assert no_baseline.status_code == 400 and "learn one first" in no_baseline.json()["detail"]
+    assert engine.store.alert(loose_id)["state"] == "new"
 
 
 # ---------------------------------------------------------------------------

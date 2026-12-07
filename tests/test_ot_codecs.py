@@ -167,7 +167,7 @@ def test_generated_frames_decode_back_to_what_was_encoded():
     exchanges = ot_traffic.build_scenario()
     for exchange in exchanges:
         packet = decode(ot_traffic.encode_frame(exchange), 1, exchange.ts)
-        assert packet.protocol == "TCP"
+        assert packet.protocol == exchange.transport
         assert packet.src == exchange.src and packet.dst == exchange.dst
         assert packet.dport == exchange.dport
         assert packet.payload == exchange.payload
@@ -185,7 +185,8 @@ def test_the_scenario_contains_the_shape_worth_recognising():
     assert "WRITE to the process" in summaries
     assert "CONTROL COMMAND" in summaries
     assert "STOPDT" in summaries
-    assert detector.hostile_sources == {ot_traffic.ATTACKER}
+    # The engineering workstation is not the HMI, so its write is hostile too.
+    assert detector.hostile_sources == {ot_traffic.ATTACKER, ot_traffic.EWS}
 
 
 def test_the_baseline_polling_raises_nothing_on_its_own():

@@ -39,6 +39,7 @@ from pyscan.domain.packet import Packet
 
 MAX_ASSETS = 4096  # a flood of spoofed sources must not exhaust memory
 MAX_PEERS = 64
+MAX_PENDING = 1000  # changes held between two saves, at most
 SHARED_MAC = 4  # a MAC behind more addresses than this is a router's, not a host's
 
 
@@ -192,7 +193,16 @@ class Inventory:
     known: Mapping[str, Known] = field(default_factory=dict)
     assets: dict[str, Asset] = field(default_factory=dict)
     dropped: int = 0  # addresses not tracked because the table was full
+    pending: list[Change] = field(default_factory=list)  # changes not yet handed to `take`
+    _dirty: set[str] = field(default_factory=set, repr=False)
     _mac_owners: dict[str, set[str]] = field(default_factory=dict, repr=False)
+
+    def take(self) -> tuple[list[Change], list[Asset]]:
+        """The changes and the assets touched since the last call: what to save."""
+        changes, self.pending = self.pending, []
+        touched = [self.assets[address] for address in sorted(self._dirty) if address in self.assets]
+        self._dirty.clear()
+        return changes, touched
 
     def observe(self, packet: Packet, link: tuple[str | None, str | None] = (None, None)) -> list[Change]:
         """Learn from one packet; return what changed because of it."""
@@ -216,6 +226,8 @@ class Inventory:
             asset.served.add(protocol)
         if identity is not None:
             self._identify(asset, identity, protocol, packet.ts, changes)
+        self._dirty.add(asset.address)
+        self.pending += changes[: max(0, MAX_PENDING - len(self.pending))]
         return changes
 
     # -- helpers ------------------------------------------------------------

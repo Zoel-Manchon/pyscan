@@ -35,6 +35,22 @@ def describe_ports() -> str:
     return ", ".join(tcp + udp)
 
 
+# Scan service names (`well_known`, the strategies) for the protocols above.
+SERVICE_PROTOCOLS: dict[str, str] = {
+    "modbus": "Modbus",
+    "iec-104": "IEC-104",
+    "iec104": "IEC-104",
+    "s7comm": "S7comm",
+    "dnp3": "DNP3",
+    "enip": "EtherNet/IP",
+}
+
+
+def protocol_for(name: str) -> str:
+    """'modbus' -> 'Modbus'; an OT protocol name, or a name it does not know, as it came."""
+    return SERVICE_PROTOCOLS.get(name.lower(), name)
+
+
 def port_name(port: int) -> str | None:
     """The OT protocol a port number usually carries, over TCP first."""
     return OT_PORTS.get(port) or OT_UDP_PORTS.get(port)

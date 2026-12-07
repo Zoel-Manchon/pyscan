@@ -41,7 +41,9 @@ def test_replay_lights_the_annunciator_and_fills_the_timeline(lab_capture, tmp_p
 
             critical = app.query_one("#tile-critical", Static)
             info = app.query_one("#tile-info", Static)
-            assert app._counts[Severity.CRITICAL] == 3
+            # Two Modbus writes and an IEC-104 command from the attacker, and the
+            # engineering laptop's write: only the HMI is authorised here.
+            assert app._counts[Severity.CRITICAL] == 4
             assert critical.has_class("-lit-critical")
             assert not info.has_class("-lit-info")
 

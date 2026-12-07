@@ -81,7 +81,10 @@ class MonitorService:
                 changes = self._inventory.observe(packet, link_addresses(raw, linktype))
                 extra += [as_alert(change, learned=learned) for change in changes]
             for alert in extra:
-                self._detector.record(alert)
+                # An inventory note at INFO (a new asset before any baseline is
+                # learned) is a fact about the network, not an alarm raised.
+                if alert.category != "asset" or alert.severity is not Severity.INFO:
+                    self._detector.record(alert)
             for alert in (*alerts, *extra):
                 if at_least(alert.severity, self._min_severity):
                     yield alert

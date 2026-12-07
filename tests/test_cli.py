@@ -131,9 +131,11 @@ def test_sniff_prints_a_packet_table(tmp_path):
 
 
 def test_sniff_can_filter_by_protocol(tmp_path):
-    result = runner.invoke(app, ["sniff", str(lab_capture(tmp_path)), "--proto", "udp"])
-    assert result.exit_code == 0
-    assert "No packets matched" in plain(result)  # the lab capture is all TCP
+    udp = runner.invoke(app, ["sniff", str(lab_capture(tmp_path)), "--proto", "udp"])
+    assert udp.exit_code == 0
+    assert "2 packets" in plain(udp)  # the ListIdentity question and its answer
+    icmp = runner.invoke(app, ["sniff", str(lab_capture(tmp_path)), "--proto", "icmp"])
+    assert "No packets matched" in plain(icmp)  # the lab capture has no ICMP
 
 
 def test_monitor_finds_the_attack_in_the_lab_capture(tmp_path):
