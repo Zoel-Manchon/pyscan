@@ -1,0 +1,29 @@
+[package]
+name = "pyscan_capture"
+version = "0.1.0"
+edition = "2021"
+description = "High-throughput libpcap capture core for pyscan, as a Python extension."
+license = "MIT"
+repository = "https://github.com/Zoel-Manchon/pyscan"
+publish = false
+
+[lib]
+name = "pyscan_capture"
+# cdylib is the Python extension; rlib lets `cargo test` link the pure core.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+# The Python bindings. maturin turns this on (see pyproject.toml); `cargo test`
+# leaves it off, so the queue, engine and device logic test without Python.
+python = ["dep:pyo3"]
+
+[dependencies]
+# libpcap is loaded at run time, not linked: the wheel builds without the
+# Npcap SDK or libpcap headers, and one binary works wherever the library is.
+libloading = "0.8"
+pyo3 = { version = "0.26", optional = true, features = ["abi3-py311"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

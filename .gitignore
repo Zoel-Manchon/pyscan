@@ -7,6 +7,9 @@ dist/
 .venv/
 venv/
 
+# Rust build output (rust/pyscan_capture)
+target/
+
 # Tooling
 .pytest_cache/
 .mypy_cache/

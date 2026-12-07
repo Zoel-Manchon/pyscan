@@ -5,15 +5,22 @@ The live counterpart to pcap_reader: same output shape — a stream of
 table, the TUIs, the detector) doesn't care whether frames come from a file or
 the wire.
 
-Two back ends, picked by what the platform offers:
+Three back ends. `live_capture` picks the best one present, or the one asked for:
 
-  * Linux: AF_PACKET, straight from the standard library. Needs root (or
+  * rust: libpcap on a Rust thread, through the optional `pyscan-capture`
+    extension (see fast_capture). Npcap on Windows, libpcap on macOS and
+    Linux, with a kernel BPF filter that defaults to the OT ports. Chosen
+    first whenever the extension is installed and its library loads.
+  * af_packet: Linux, straight from the standard library. Needs root (or
     CAP_NET_RAW).
-  * Windows and macOS: scapy, over the system's capture library — Npcap on
+  * scapy: Windows and macOS, over the system's capture library — Npcap on
     Windows, BPF/libpcap on macOS. scapy is optional (`pip install
     'pyscan[live]'`); Npcap is a separate install from npcap.com. Needs
     Administrator on Windows (unless Npcap was installed for all users) and
     root on macOS.
+
+Without the extension, the choice is what it always was: AF_PACKET on Linux,
+scapy elsewhere, with no filter.
 
 `live_capture` opens the capture before it returns, so a missing privilege or
 library raises right there, where the CLI can explain it, rather than inside a
@@ -32,6 +39,7 @@ import time
 from collections.abc import Callable, Generator, Iterator
 from typing import Any
 
+from pyscan.adapters.capture import fast_capture
 from pyscan.domain.packet import LINKTYPE_ETHERNET, LINKTYPE_RAW
 
 Frame = tuple[float, int, bytes]
@@ -48,6 +56,8 @@ _RAW_ALIASES = (12, 14)  # DLT_RAW, as some platforms number it
 # A consumer that falls behind loses the newest packets, never memory.
 MAX_QUEUED = 10_000
 
+BACKENDS = ("auto", "rust", "af_packet", "scapy")
+
 _LINUX_HINT = (
     "Live capture on Linux needs root (or CAP_NET_RAW). Try: sudo .venv/bin/pyscan ... "
     "Or read a capture instead: pyscan sniff capture.pcap"
@@ -59,11 +69,43 @@ _SCAPY_HINT = (
 )
 
 
-def live_capture(iface: str | None = None, poll: float = 0.3) -> FrameStream:
-    """Open a live capture now; return the stream of its frames and heartbeats."""
-    if _AF_PACKET is not None:
+def live_capture(
+    iface: str | None = None,
+    poll: float = 0.3,
+    *,
+    bpf: str | None = None,
+    backend: str = "auto",
+) -> FrameStream:
+    """Open a live capture now; return the stream of its frames and heartbeats.
+
+    `bpf` is a kernel capture filter. None means the back end's default: the
+    OT ports for rust, nothing for the others. '' captures everything.
+    `backend` is one of BACKENDS; "auto" takes rust when it is installed.
+    """
+    chosen = choose_backend(backend, bpf)
+    if chosen == "rust":
+        return fast_capture.open_live(iface, poll, bpf)
+    if chosen == "af_packet":
         return _af_packet_stream(_open_af_packet(iface, poll))
-    return _scapy_stream(iface, poll)
+    return _scapy_stream(iface, poll, bpf)
+
+
+def choose_backend(backend: str = "auto", bpf: str | None = None) -> str:
+    """The back end `live_capture` will use, or a RuntimeError saying why none fits."""
+    if backend not in BACKENDS:
+        raise RuntimeError(f"Unknown capture back end {backend!r}: choose one of {', '.join(BACKENDS)}.")
+    if backend == "auto":
+        if fast_capture.load() is not None:
+            return "rust"
+        backend = "af_packet" if _AF_PACKET is not None else "scapy"
+    if backend == "af_packet" and _AF_PACKET is None:
+        raise RuntimeError("The af_packet back end exists only on Linux: choose auto, rust or scapy.")
+    if backend == "af_packet" and bpf:
+        raise RuntimeError(
+            "AF_PACKET cannot apply a capture filter: drop --bpf, or install the fast back end "
+            "(pip install ./rust/pyscan_capture) and use --backend rust."
+        )
+    return backend
 
 
 # ---------------------------------------------------------------------------
@@ -103,7 +145,10 @@ def _af_packet_stream(sock: socket.socket) -> Generator[Frame | None, None, None
 # Windows and macOS: scapy over Npcap / libpcap
 # ---------------------------------------------------------------------------
 def normalise(linktype: int | None, raw: bytes) -> tuple[int, bytes]:
-    """Turn what a capture library hands over into a link type the decoder reads."""
+    """Turn what a capture library hands over into a link type the decoder reads.
+
+    Both libpcap back ends (scapy's and the Rust core's) go through here.
+    """
     if linktype in (LINKTYPE_NULL, LINKTYPE_LOOP):
         return LINKTYPE_RAW, raw[4:]
     if linktype in _RAW_ALIASES:
@@ -141,7 +186,7 @@ def queue_stream(
         stop()
 
 
-def _scapy_stream(iface: str | None, poll: float) -> FrameStream:
+def _scapy_stream(iface: str | None, poll: float, bpf: str | None = None) -> FrameStream:
     try:
         from scapy.config import conf
         from scapy.sendrecv import AsyncSniffer
@@ -153,8 +198,13 @@ def _scapy_stream(iface: str | None, poll: float) -> FrameStream:
     for name in ("scapy.runtime", "scapy.loading"):
         logging.getLogger(name).setLevel(logging.ERROR)
 
+    options: dict[str, str] = {}
+    if iface:
+        options["iface"] = iface
+    if bpf:  # only when asked for: without --bpf, scapy captures what it always did
+        options["filter"] = bpf
     try:
-        sock = conf.L2listen(iface=iface) if iface else conf.L2listen()
+        sock = conf.L2listen(**options)
     except Exception as exc:  # scapy raises its own Scapy_Exception, OSError, PermissionError
         raise RuntimeError(f"{_SCAPY_HINT} (scapy said: {exc})") from exc
 
