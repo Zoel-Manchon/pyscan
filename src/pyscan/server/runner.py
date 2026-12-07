@@ -10,6 +10,7 @@ and the token is the one secret here.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import socket
@@ -76,6 +77,19 @@ def uvicorn_server(console: Console, *, certfile: Path | None = None, keyfile: P
     return uvicorn.Server(config)
 
 
+def quiet_resets(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+    """A loop exception handler that lets a peer's reset pass in silence.
+
+    On Windows, when the window closes and WebView2 drops its connections,
+    asyncio's proactor loop reports each reset as an error with a traceback.
+    It is not one, and in a windowed exe that traceback lands in pyscan.log,
+    where it reads like a crash. Anything else goes to the default handler.
+    """
+    if isinstance(context.get("exception"), ConnectionResetError):
+        return
+    loop.default_exception_handler(context)
+
+
 class ServerThread:
     """The console served from a background thread: the desktop window's engine room."""
 
@@ -85,9 +99,13 @@ class ServerThread:
         self._thread = threading.Thread(target=self._serve, name="pyscan console", daemon=True)
         self._error: BaseException | None = None
 
+    async def _serve_quietly(self) -> None:
+        asyncio.get_running_loop().set_exception_handler(quiet_resets)
+        await self._server.serve(sockets=[self._sock])
+
     def _serve(self) -> None:
         try:
-            self._server.run(sockets=[self._sock])
+            asyncio.run(self._serve_quietly())
         except BaseException as exc:  # reported by start(), not lost on a thread
             self._error = exc
 

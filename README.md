@@ -35,12 +35,13 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 | **What it is** | Two products in one core. A **red-team-shaped** scanner (six techniques, five protocols, CIDR sweep) and a **blue-team-shaped** monitor (an ICS intrusion detector with ATT&CK mapping), built on the same pure protocol codecs. |
 | **The one idea** | The engine never changes. A new scan technique is a new file and one `@register` line. A new output format is one interface. A whole second product — the IDS — is a new rule module over decoders that already existed. |
 | **Where the line is** | Probing (I/O) is kept apart from identifying (pure logic). The domain knows nothing about sockets, files, the terminal or Typer, so every rule and every codec is testable in memory. |
-| **Built with** | Python 3.11+ · asyncio · Typer · rich · Textual. scapy is optional: the raw SYN scan, and live capture on Windows and macOS. So is a Rust capture core (`pyscan-capture`): libpcap on its own thread, with a kernel filter, on every OS. |
-| **Quality** | **401 tests** and 36 Rust tests, **92% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
+| **Built with** | Python 3.11+ · asyncio · Typer · rich · Textual. The console adds FastAPI, uvicorn and pywebview, and ships as `pyscan.exe`. scapy is optional: the raw SYN scan, and live capture on Windows and macOS. So is a Rust capture core (`pyscan-capture`): libpcap on its own thread, with a kernel filter, on every OS. |
+| **Quality** | **482 tests** and 36 Rust tests, **92% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
 | **OT posture** | Read-only, and meant for simulators. On live ICS gear the scan can *be* the incident. |
-| **Try it** | `pip install -e ".[dev,tui]"` then `pyscan lab capture.pcap && pyscan monitor capture.pcap --hmi 10.10.30.10` |
+| **Try it** | `pip install -e ".[desktop]"` then `pyscan desktop`, and follow the Lab screen. Or, in a terminal: `pyscan lab capture.pcap && pyscan monitor capture.pcap --hmi 10.10.30.10` |
 
 **Contents** — [What it does](#what-it-does) · [Quick start](#quick-start) ·
+[The console](#the-console) ·
 [Two products, one core](#two-products-one-core) · [Architecture](#architecture) ·
 [How a scan flows](#how-a-scan-flows) · [How detection flows](#how-detection-flows) ·
 [Where it sits on an OT network](#where-it-sits-on-an-ot-network) ·
@@ -105,13 +106,24 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 - **A practice lab** — `pyscan lab` writes a capture with a full attack inside
   it, built from the standard library alone.
 
+### One console for all of it
+
+- **`pyscan desktop`** — every feature above in one window. Alarms are
+  acknowledged and annotated, the inventory grows from every scan, and the
+  incident report is written from the run. It also ships as `pyscan.exe`.
+- **`pyscan server`** — the same console served to browsers, the start of a
+  central console.
+- **Safe by construction** — loopback, a token for each launch, a `Host` check
+  and no CORS. Nothing transmits without the operator's confirmation, and
+  every transmission is audited. [The console](#the-console) explains how.
+
 ---
 
 ## Quick start
 
 ```bash
 pip install -e ".[dev,tui]"     # or: make dev
-pytest -q                        # 401 tests (8 need the Rust core), 92% covered
+pytest -q                        # 482 tests (8 need the Rust core), 92% covered
 ```
 
 ### The offline demo — no network, no privileges, sixty seconds
@@ -258,6 +270,136 @@ pyscan scan 127.0.0.1 -p 5020 --type modbus        # -> pyscan-lab VPLC-01 1.4.2
 
 ---
 
+## The console
+
+Everything above is also in one interface. `pyscan desktop` opens it in its own
+window. It follows the same HMI rule as the TUIs: grey while everything is
+normal, colour only for an alarm, and severity shown as colour, shape and word
+together.
+
+```bash
+pip install -e ".[desktop]"     # FastAPI, uvicorn and pywebview (Edge WebView2 on Windows)
+pyscan desktop                  # the console in its own window
+pyscan desktop --browser        # the same console in your default browser
+```
+
+| Screen | What it is for |
+| --- | --- |
+| Overview | What this computer can capture with, whether Npcap is installed, open alarms, the SIEM link, recent runs |
+| OT monitor | The command centre: replay a capture or watch an interface against a baseline. Alarms are acknowledged, closed and annotated, and an evidence timeline records each step |
+| Captures | Open pcap and pcapng files, read them a page at a time with a filter, a packet's fields and its hex, and record live traffic |
+| Scan | One host: technique, ports, pacing, retries and banners, with live progress |
+| Sweep and inventory | A network of up to a /16, with discovery, and the inventory of every device seen by any scan or sweep |
+| SIEM | Forwarding destinations, each with its counters, plus a test event that shows the exact line sent |
+| Lab | The practice capture, replayed into the monitor, in five steps from a clean start to a written report |
+| Reports | Markdown incident reports written from a monitor run, which you can copy, save or download |
+
+The CLI and the two TUIs stay as they are. The console is a third front end on
+the same core, not a replacement.
+
+### Two ways to run it
+
+**`pyscan desktop`** is for one analyst on one computer. The engine and its API
+start on 127.0.0.1, on a port the system picks, with a secret made for that
+launch, and the window opens on them. Closing the window stops every job.
+Captures open where they lie on disk, so a large file is never uploaded, and
+reports are saved through the system's Save dialog.
+
+**`pyscan server`** serves the same console to browsers. It is the start of the
+central console for a team:
+
+```bash
+pip install -e ".[server]"
+pyscan server                                   # 127.0.0.1:8750; prints the sign-in link
+pyscan server --host 10.10.50.20 --allow-host pyscan.plant.example \
+    --tls-cert cert.pem --tls-key key.pem       # reachable by name, over HTTPS
+```
+
+The sign-in link carries that launch's token, so treat it like a password.
+Listening on every address requires `--allow-host` with the name browsers will
+use. Without TLS, pyscan warns that the token crosses the network in clear
+text. Accounts and roles are planned for a later release. Until then, anyone
+holding the link can operate the console.
+
+### How the local API is protected
+
+The console can transmit: a scan or a sweep puts packets on a network. So a
+web page the user happens to visit must never be able to drive it through
+127.0.0.1. Browsers will send requests to loopback on a page's behalf, so every
+HTTP and WebSocket request is checked (`server/security.py`):
+
+- **Loopback, on a random port.** `pyscan desktop` binds 127.0.0.1 and lets the
+  system choose the port.
+- **A token for each launch.** It is 256 bits, made fresh on each start, and
+  required on every request. The sign-in link swaps it for an `HttpOnly`,
+  `SameSite=Strict` cookie that serves the page. Every `/api` call must also
+  present the token itself as a `Bearer` header, because a browser attaches a
+  cookie on a page's behalf but never a header. A WebSocket offers the token as
+  a subprotocol.
+- **The `Host` header must name this console.** That defeats DNS rebinding,
+  where an attacker's domain is re-pointed at 127.0.0.1.
+- **No CORS.** Another origin can neither read a response nor send the header.
+  When a browser sends an `Origin`, it must be the console's own, which also
+  stops cross-site WebSocket hijacking.
+- **Every transmission needs consent, and each one is audited.** A scan or
+  sweep request is refused with `428` and a plan until the UI shows that plan
+  and the operator confirms it. The plan lists the targets, the address and
+  port counts, the most probes it can send, and a caution when it reaches OT
+  ports. The `audit` table records what was done, when, from where and on
+  which targets.
+- **Device text is inert.** Anything that came off the network is rendered with
+  `textContent`, never as HTML. The page's Content Security Policy allows no
+  inline script or style, and a test fails if a module uses an HTML sink.
+
+### Live capture and Npcap
+
+Live capture on Windows needs [Npcap](https://npcap.com/#download). pyscan
+cannot include it: Npcap's free licence forbids redistribution. Install it
+yourself. The Overview screen shows whether it is installed and whether it was
+installed in admin-only mode. pyscan never asks for Administrator at start-up.
+Everything except live capture works as a standard user, and so does live
+capture, unless Npcap was installed with "Restrict driver access to
+Administrators only". In that case, run pyscan as Administrator only when you
+need to capture.
+
+### Building pyscan.exe
+
+`pyscan.exe` is the console frozen with PyInstaller, so Python does not need to
+be installed. The Rust capture core is included when it is installed. scapy is
+left out unless you ask for it.
+
+```powershell
+pip install ./rust/pyscan_capture                # optional: the Rust capture core
+pip install -e ".[desktop]" "pyinstaller>=6.10"
+pyinstaller packaging/pyscan.spec --noconfirm    # -> dist\pyscan\pyscan.exe and its _internal folder
+
+# The self-test starts the engine, checks the API end to end and exits: 0 means it passed
+(Start-Process dist\pyscan\pyscan.exe "--self-test --data-dir $env:TEMP\pyscan-check" -Wait -PassThru).ExitCode
+```
+
+The default is one folder: `pyscan.exe` with its libraries beside it. It starts
+quickly, and an antivirus scans its files once. Two environment variables
+change the build. `$env:PYSCAN_ONEFILE = "1"` builds a single file instead,
+which unpacks itself into `%TEMP%` on every launch. `$env:PYSCAN_SCAPY = "1"`
+adds scapy, for the SYN scan and the scapy capture back end.
+The window is Edge WebView2, which Windows 10 and 11 already have. Without a
+console, `pyscan.exe` writes what it would have printed to `pyscan.log` in its
+data folder.
+
+CI builds the one-folder exe on `windows-latest` with the Rust core, runs its
+self-test, and keeps it as the `pyscan-windows-unsigned` artifact for 14 days.
+
+> **Sign it before you give it to anyone.** The build is unsigned. Microsoft
+> Defender and SmartScreen flag unsigned network tools, and a port scanner
+> with a packet sniffer is exactly what they look for. The CI artifact is for
+> testing on your own computer only. Before you distribute `pyscan.exe`, sign
+> it with a code-signing certificate (`signtool sign /fd SHA256 /tr <timestamp
+> server> /td SHA256 dist\pyscan\pyscan.exe`). Sign the one-file build the
+> same way. A signed build gains SmartScreen reputation as people run it; an
+> unsigned build never does.
+
+---
+
 ## Two products, one core
 
 The interesting claim of this repository is not that it scans ports. It is that
@@ -359,6 +501,11 @@ flowchart TB
 The rule that makes it work: **an arrow may never point outward from the domain.**
 `ot_detect.py` imports `modbus.py`; neither has ever heard of a socket. That is
 why 132 lines of detection rules can be tested exhaustively without a PLC.
+
+The console is a second front end beside `cli`. `server/` calls the same
+services and the same rules the commands call, and adds what a long-running
+console needs around them: storage, jobs, the API and its guard. Nothing in
+`domain/` or `application/` knows it exists.
 
 ---
 
@@ -543,8 +690,22 @@ src/pyscan/
 │   └── output/                    theme (the shared look) · table · json · csv · network_*
 │                                  packet_table · alert_console · incident_report
 │                                  sniff_tui · monitor_tui
-└── cli/                        main (Typer) · banner
+├── cli/                        main (Typer) · banner
+└── server/                     the console: a second front end over the same core
+    ├── config.py                  one instance: mode, data folder, the names it answers to
+    ├── security.py                ★ Host, Origin and token, checked on every request
+    ├── api.py                     the routes under /api/v1, and the event WebSocket
+    ├── engine.py                  the use cases: runs, alarms, consent plans, the audit
+    ├── jobs.py · events.py        long work on threads; live updates for each client
+    ├── store.py                   SQLite: runs, alarms, timeline, assets, reports, audit
+    ├── captures.py                the captures on file, paged without loading them
+    ├── siem_hub.py                SIEM destinations, open for the console's lifetime
+    ├── system.py                  what this computer can capture with, Npcap included
+    ├── runner.py · desktop.py     uvicorn on a bound socket; the pywebview window
+    └── static/                    index.html · console.css · app.js · js/ (api, dom, transmit,
+                                   markdown) · js/screens/ (one module per screen)
 
+packaging/                      pyscan.spec and the entry point frozen into pyscan.exe
 rust/pyscan_capture/            optional capture core, its own wheel: libpcap on a Rust thread
 tools/bench_capture.py          frames per second: pure Python against the Rust core
 ```
@@ -597,6 +758,8 @@ it is wired in, and which tests prove it.
 | Scan or sweep output (SQLite, SIEM, syslog) | `ResultSink` / `NetworkSink`: `emit(report)` | `adapters/output/` | one `sinks.append(...)` behind a CLI option in `cli/main.py` | `test_adapters.py`, `test_csv_sink.py` |
 | Console view | the renderers in `adapters/output/theme.py`: `data_table`, `heading`, `severity_badge`, `alert_block`, `untrusted` | `adapters/output/` | the command in `cli/main.py` | `test_theme.py` |
 | Textual view | `install_textual_theme(app)` and the shared `TUI_CSS` | `adapters/output/` | the command's `--tui` path | `test_sniff_tui.py`, `test_monitor_tui.py` |
+| Console API route | a method on `Engine` that raises one of `server/errors.py`, and a thin route with a pydantic body that depends on the permission it needs (`Viewer`, `Operator`, `Transmitter`). A route that transmits calls `_require_confirmation` with a plan, and audits what it sent | `server/engine.py`, `server/api.py` | none: `security.Guard` checks every request before it reaches a route | `test_server_api.py`, `test_server_parts.py` |
+| Console screen | an ES module whose default export is `{id, title, mount(root, context)}`. It builds DOM nodes with `h()` from `js/dom.js` and writes device text with `textContent`, never HTML | `server/static/js/screens/` | one entry in `SCREENS` in `screens/index.js` | `test_console_static.py` |
 
 ### In code
 
@@ -670,12 +833,12 @@ with a fixed order. The example is EtherNet/IP on TCP 44818.
 | --- | --- | --- |
 | Pure core | `domain/` imports no sockets, files, terminal or framework. It takes bytes and returns dataclasses. | review, and a domain suite that runs with no network |
 | Read-only on OT | A strategy may ask a device who it is. It never writes, controls or fuzzes, and sends one request per port. | review, and the `SAFETY:` docstring on every OT strategy |
-| Device text stays inert | Any string that came off the network goes through `theme.untrusted()` or `safe_text()` before a terminal or a report, and through `safe_cell()` before a spreadsheet. | `test_sanitize.py` |
+| Device text stays inert | Any string that came off the network goes through `theme.untrusted()` or `safe_text()` before a terminal or a report, and through `safe_cell()` before a spreadsheet. In the console it is written with `textContent`, never as HTML. | `test_sanitize.py`, `test_console_static.py` |
 | Bounded memory | Take iterables and stream them; never `list()` a capture. Views cap what they keep (`MAX_ROWS`, `max_lines`). A live queue drops packets rather than grow. | `test_streaming.py`, `test_live_capture.py` |
 | Stoppable | When idle, a live source yields `None`. A consumer skips it, and checks for cancellation on every item, heartbeats included. | `test_ot_codecs.py` |
 | Fails early, in one sentence | Open devices and files before any screen is drawn. Raise `RuntimeError` or `ValueError` saying what to install or how to run it. The CLI prints that sentence; nothing prints a traceback. | `test_cli.py`, `test_live_capture.py` |
 | One visual language | Tables, headings and severities come from `theme`. Severity is colour, shape and word together. Colour is for alarms, not decoration. `glyphs_for()` falls back to ASCII on consoles that need it. | `test_theme.py` |
-| Optional stays optional | A dependency lives in an extra (`[syn]`, `[live]`, `[tui]`, `[lab]`, `[fast]`). It is imported inside the function that needs it, and a missing install becomes a hint, not an `ImportError`. | `test_live_capture.py` |
+| Optional stays optional | A dependency lives in an extra (`[syn]`, `[live]`, `[tui]`, `[lab]`, `[fast]`, `[server]`, `[desktop]`). It is imported inside the function that needs it, and a missing install becomes a hint, not an `ImportError`. | `test_live_capture.py` |
 | Typed and gated | `mypy --strict`, ruff and bandit clean. Coverage stays at or above 85%, with nothing excluded. | CI: Linux, macOS and Windows, Python 3.11 to 3.13 |
 
 ### Definition of done
@@ -712,12 +875,13 @@ Every push and pull request runs the full set:
 | --- | --- | --- |
 | Lint | ruff (`E,F,I,UP,B,SIM,C4`) | style, bug patterns, modern idiom |
 | Types | **mypy `--strict`** | the whole `src/` tree, no escapes |
-| Tests | pytest · cargo test | **401 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13; 36 Rust tests for the capture core |
+| Tests | pytest · cargo test | **482 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13; 36 Rust tests for the capture core |
 | Coverage | pytest-cov | **92%**, gated — the build fails below 85% |
 | Static analysis | bandit | insecure API use |
 | Semantic analysis | CodeQL | injection and taint flow, weekly as well as per-push |
 | Dependencies | pip-audit | known CVEs |
-| Packaging | build + twine | the wheel installs and the CLI runs |
+| Packaging | build + twine | the wheel installs, carries the console's page, and the CLI runs |
+| Desktop | PyInstaller on Windows | `pyscan.exe` builds with the Rust core, passes its self-test, and is kept unsigned for testing |
 | Container | docker build | the image builds and runs |
 | Updates | Dependabot | pip, GitHub Actions, Docker base image |
 
@@ -763,6 +927,7 @@ asks for `network_mode: host` and `NET_RAW`.
 | OT identification (Modbus, IEC-104, S7comm) | no |
 | SYN / half-open scan | **yes** — raw sockets |
 | Live capture (`--live`) | **yes** — the Rust core over libpcap/Npcap when it is installed; otherwise AF_PACKET on Linux, scapy over Npcap (Windows) or libpcap (macOS) |
+| The console (`pyscan desktop`, `pyscan.exe`, `pyscan server`) | no. It never asks for Administrator at start-up. Inside it, live capture needs what live capture always needs |
 
 That is the operating system gating raw sockets, not Python. Without anything
 extra, live capture on Linux uses AF_PACKET from the standard library. On

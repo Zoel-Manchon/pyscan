@@ -480,13 +480,44 @@ def test_the_bridge_opens_and_saves_through_native_dialogs(tmp_path: Path) -> No
         report = engine.store.add_report(None, SYSTEM, "INC", "# INC\n")
         bridge = desktop.Bridge(engine, FakeWebview())
         assert bridge.pick_capture() is None  # no window yet
-        bridge.window = FakeWindow([["C:/captures/plant.pcapng"], None, str(tmp_path / "out.md"), None])
+        bridge._attach(FakeWindow([["C:/captures/plant.pcapng"], None, str(tmp_path / "out.md"), None]))
         assert bridge.pick_capture() == "C:/captures/plant.pcapng"
         assert bridge.pick_capture() is None
         assert bridge.save_report(report["id"]) == str(tmp_path / "out.md")
         assert (tmp_path / "out.md").read_text(encoding="utf-8") == "# INC\n"
         assert bridge.save_report(report["id"]) is None
         assert bridge.save_report(999) is None
+    finally:
+        engine.close()
+
+
+def test_a_peer_reset_is_not_reported_but_anything_else_is() -> None:
+    reported: list[dict[str, Any]] = []
+
+    class Loop:
+        def default_exception_handler(self, context: dict[str, Any]) -> None:
+            reported.append(context)
+
+    loop: Any = Loop()
+    runner.quiet_resets(loop, {"message": "connection lost", "exception": ConnectionResetError(10054, "reset")})
+    assert reported == []
+    other = {"message": "callback failed", "exception": ValueError("bad")}
+    runner.quiet_resets(loop, other)
+    runner.quiet_resets(loop, {"message": "no exception at all"})
+    assert reported == [other, {"message": "no exception at all"}]
+
+
+def test_the_page_reaches_two_methods_of_the_bridge_and_nothing_else(tmp_path: Path) -> None:
+    # pywebview publishes every public name of js_api to the page and walks into
+    # what it finds. A public window let the page reach the window's methods, and
+    # the walk recursed through the native form until the real window hung.
+    engine = Engine(ServerConfig(data_dir=tmp_path / "d", port=1, token="t"))
+    try:
+        bridge = desktop.Bridge(engine, FakeWebview())
+        bridge._attach(FakeWindow([]))
+        public = sorted(name for name in dir(bridge) if not name.startswith("_"))
+        assert public == sorted(desktop.BRIDGE_CALLS)
+        assert all(callable(getattr(bridge, name)) for name in public)
     finally:
         engine.close()
 

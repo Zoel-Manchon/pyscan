@@ -38,6 +38,8 @@ WINDOW = (1440, 900)
 MIN_WINDOW = (1280, 800)
 GROUND = "#2A2F34"  # the window's colour before the page paints: no white flash
 CAPTURE_TYPES = ("Captures (*.pcap;*.pcapng;*.cap)", "All files (*.*)")
+# What the page may call on the window's bridge, and all it may reach there.
+BRIDGE_CALLS = ("pick_capture", "save_report")
 WEBVIEW_HINT = "The console window needs pywebview: pip install 'pyscan[desktop]'. Or run: pyscan desktop --browser"
 
 
@@ -51,26 +53,35 @@ class Bridge:
     Only the console's own page is ever loaded in the window, and its content
     security policy admits only its own scripts, so these are reachable from
     nothing else.
+
+    pywebview publishes every public attribute to the page, walking into the
+    objects it finds. So the two methods below are the only public names: the
+    window and the engine stay private, or the page could reach the window's
+    own methods, and pywebview would recurse through the native form until
+    the window hung.
     """
 
     def __init__(self, engine: Engine, webview: Any) -> None:
         self._engine = engine
         self._webview = webview
-        self.window: Any = None
+        self._window: Any = None
+
+    def _attach(self, window: Any) -> None:
+        self._window = window
 
     def pick_capture(self) -> str | None:
         """A native Open dialog; the chosen path, or None."""
-        if self.window is None:
+        if self._window is None:
             return None
-        chosen = self.window.create_file_dialog(self._webview.FileDialog.OPEN, file_types=CAPTURE_TYPES)
+        chosen = self._window.create_file_dialog(self._webview.FileDialog.OPEN, file_types=CAPTURE_TYPES)
         return str(chosen[0]) if chosen else None
 
     def save_report(self, report_id: int) -> str | None:
         """A native Save dialog for one report; the path written, or None."""
         row = self._engine.store.report(int(report_id))
-        if row is None or self.window is None:
+        if row is None or self._window is None:
             return None
-        chosen = self.window.create_file_dialog(
+        chosen = self._window.create_file_dialog(
             self._webview.FileDialog.SAVE, save_filename=f"pyscan-report-{row['id']}.md"
         )
         if not chosen:
@@ -92,7 +103,7 @@ def open_window(config: ServerConfig, engine: Engine, webview: ModuleType) -> No
     webview.settings["ALLOW_FILE_URLS"] = False
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
     bridge = Bridge(engine, webview)
-    bridge.window = webview.create_window(
+    window = webview.create_window(
         TITLE,
         config.launch_url,
         js_api=bridge,
@@ -102,6 +113,7 @@ def open_window(config: ServerConfig, engine: Engine, webview: ModuleType) -> No
         background_color=GROUND,
         text_select=True,
     )
+    bridge._attach(window)
     webview.start(private_mode=True)
 
 
