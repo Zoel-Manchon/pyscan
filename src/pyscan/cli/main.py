@@ -274,10 +274,16 @@ def sniff(
         False, "--live", help="Capture live (root; on Windows/macOS also pyscan[live] and Npcap/libpcap)."
     ),
     iface: str | None = typer.Option(None, "--iface", "-i", help="Interface, e.g. eth0."),
+    bpf: str | None = typer.Option(
+        None, "--bpf", help="Kernel filter for --live (fast back end default: the OT ports; '' = all)."
+    ),
+    backend: str = typer.Option(
+        "auto", "--backend", help="Live capture back end: auto, rust, af_packet or scapy."
+    ),
 ) -> None:
     """Decode packets from a capture (table or --tui), or capture live (--live)."""
     if live:
-        source = _open_live(iface)
+        source = _open_live(iface, bpf, backend)
         _run_sniff_tui(source, f"live on {iface or 'every interface'}")
         return
 
@@ -325,6 +331,12 @@ def monitor(
         False, "--live", help="Watch an interface (root; on Windows/macOS also pyscan[live] and Npcap/libpcap)."
     ),
     iface: str | None = typer.Option(None, "--iface", "-i", help="Interface, e.g. eth0."),
+    bpf: str | None = typer.Option(
+        None, "--bpf", help="Kernel filter for --live (fast back end default: the OT ports; '' = all)."
+    ),
+    backend: str = typer.Option(
+        "auto", "--backend", help="Live capture back end: auto, rust, af_packet or scapy."
+    ),
     tui: bool = typer.Option(False, "--tui", help="Open the OT command centre TUI."),
     min_severity: str = typer.Option(
         "MEDIUM", "--min-severity", help="INFO, MEDIUM, HIGH or CRITICAL."
@@ -375,7 +387,7 @@ def monitor(
     baseline = Baseline.of(hmi, plc)
 
     if tui:
-        live_source = _open_live(iface) if live else None
+        live_source = _open_live(iface, bpf, backend) if live else None
         forwarders = _open_forwarders(siem, siem_file, siem_format)
         _run_monitor_tui(
             baseline,
@@ -387,7 +399,7 @@ def monitor(
         )
         return
 
-    source = _open_live(iface) if live else _read_capture(_require_capture(capture))
+    source = _open_live(iface, bpf, backend) if live else _read_capture(_require_capture(capture))
     forwarders = _open_forwarders(siem, siem_file, siem_format)
     service = MonitorService(Detector(baseline=baseline), min_severity=floor)
     console = AlertConsoleSink(console=_out)
@@ -542,11 +554,13 @@ def _read_capture(path: Path) -> Iterator[tuple[float, int, bytes]]:
         raise typer.BadParameter(str(exc)) from exc
 
 
-def _open_live(iface: str | None) -> Iterator[tuple[float, int, bytes] | None]:
+def _open_live(
+    iface: str | None, bpf: str | None = None, backend: str = "auto"
+) -> Iterator[tuple[float, int, bytes] | None]:
     from pyscan.adapters.capture.live_capture import live_capture
 
     try:
-        return live_capture(iface)
+        return live_capture(iface, bpf=bpf, backend=backend)
     except RuntimeError as exc:
         _fail(str(exc))
         raise  # unreachable; keeps the return type honest

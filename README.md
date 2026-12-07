@@ -35,8 +35,8 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 | **What it is** | Two products in one core. A **red-team-shaped** scanner (six techniques, five protocols, CIDR sweep) and a **blue-team-shaped** monitor (an ICS intrusion detector with ATT&CK mapping), built on the same pure protocol codecs. |
 | **The one idea** | The engine never changes. A new scan technique is a new file and one `@register` line. A new output format is one interface. A whole second product — the IDS — is a new rule module over decoders that already existed. |
 | **Where the line is** | Probing (I/O) is kept apart from identifying (pure logic). The domain knows nothing about sockets, files, the terminal or Typer, so every rule and every codec is testable in memory. |
-| **Built with** | Python 3.11+ · asyncio · Typer · rich · Textual. scapy is optional: the raw SYN scan, and live capture on Windows and macOS. |
-| **Quality** | **371 tests**, **92% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
+| **Built with** | Python 3.11+ · asyncio · Typer · rich · Textual. scapy is optional: the raw SYN scan, and live capture on Windows and macOS. So is a Rust capture core (`pyscan-capture`): libpcap on its own thread, with a kernel filter, on every OS. |
+| **Quality** | **401 tests** and 36 Rust tests, **92% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
 | **OT posture** | Read-only, and meant for simulators. On live ICS gear the scan can *be* the incident. |
 | **Try it** | `pip install -e ".[dev,tui]"` then `pyscan lab capture.pcap && pyscan monitor capture.pcap --hmi 10.10.30.10` |
 
@@ -111,7 +111,7 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 
 ```bash
 pip install -e ".[dev,tui]"     # or: make dev
-pytest -q                        # 371 passing, 92% covered
+pytest -q                        # 401 tests (8 need the Rust core), 92% covered
 ```
 
 ### The offline demo — no network, no privileges, sixty seconds
@@ -193,6 +193,17 @@ sudo pyscan sniff --live --iface eth0 --tui        # live capture (root / Admini
 
 pyscan monitor capture.pcapng --hmi 10.10.30.10 --report incident.md
 sudo pyscan monitor --live --iface eth0 --tui      # the command centre, live
+```
+
+With the optional Rust capture core installed (`pip install ./rust/pyscan_capture`,
+see [Privileges](#privileges)), `--live` captures through libpcap on every OS
+and filters in the kernel. By default only the OT ports reach pyscan:
+
+```bash
+pyscan monitor --live --iface Ethernet             # Windows: the name Windows shows
+sudo pyscan sniff --live --bpf "" --tui            # every packet, no filter
+sudo pyscan monitor --live --bpf "tcp port 502"    # a filter of your own
+pyscan sniff --live --backend scapy --tui          # pick a back end: auto, rust, af_packet, scapy
 ```
 
 #### Forwarding alerts to a SIEM
@@ -390,7 +401,7 @@ exercised against a capture.
 ```mermaid
 flowchart LR
     F1["capture file<br/><i>pcap / pcapng</i>"] --> DEC
-    F2["live interface<br/><i>AF_PACKET · Npcap / libpcap</i>"] --> DEC
+    F2["live interface<br/><i>Rust core (libpcap) · AF_PACKET · scapy</i>"] --> DEC
     DEC["packet.decode<br/><i>pure</i>"] --> PAY["transport payload"]
     PAY --> RULES
 
@@ -528,10 +539,14 @@ src/pyscan/
 │   ├── strategies/                tcp_connect · syn · udp · modbus · iec104 · s7comm
 │   ├── discovery/                 tcp_ping
 │   ├── capture/                   pcap_reader (pcap + pcapng) · pcap_writer · live_capture
+│   │                              fast_capture (the Rust core's adapter)
 │   └── output/                    theme (the shared look) · table · json · csv · network_*
 │                                  packet_table · alert_console · incident_report
 │                                  sniff_tui · monitor_tui
 └── cli/                        main (Typer) · banner
+
+rust/pyscan_capture/            optional capture core, its own wheel: libpcap on a Rust thread
+tools/bench_capture.py          frames per second: pure Python against the Rust core
 ```
 
 ---
@@ -572,7 +587,7 @@ it is wired in, and which tests prove it.
 | Extension | Contract | Add it in | Wire it in | Proven by |
 | --- | --- | --- | --- | --- |
 | Capture file format | `Iterator[(ts, linktype, bytes)]`, read on demand | a reader in `adapters/capture/pcap_reader.py` | the magic-number dispatch in `read_pcap`. `open_capture` then checks the header up front for free | `test_capture_formats.py`, `test_streaming.py` |
-| Live capture back end (PF_RING, eBPF, remote tap) | `start(deliver) -> stop`, turned into a frame stream with `None` heartbeats by `queue_stream` | `adapters/capture/live_capture.py` | the dispatch in `live_capture()` | `test_live_capture.py` |
+| Live capture back end (PF_RING, eBPF, remote tap) | `start(deliver) -> stop`, turned into a frame stream with `None` heartbeats by `queue_stream`. A batching back end implements `next_batch(max, timeout)` and uses `fast_capture.batch_stream` | `adapters/capture/live_capture.py` | `BACKENDS` and the dispatch in `live_capture()` / `choose_backend()`; `--backend` then offers it | `test_live_capture.py`, `test_fast_capture.py` |
 | Link type | raw link-layer bytes in, `Packet` out | a branch in `domain/packet.decode`. Library-specific numbering goes in `live_capture.normalise` | none | `test_packet.py`, `test_live_capture.py` |
 
 **Presentation**
@@ -660,7 +675,7 @@ with a fixed order. The example is EtherNet/IP on TCP 44818.
 | Stoppable | When idle, a live source yields `None`. A consumer skips it, and checks for cancellation on every item, heartbeats included. | `test_ot_codecs.py` |
 | Fails early, in one sentence | Open devices and files before any screen is drawn. Raise `RuntimeError` or `ValueError` saying what to install or how to run it. The CLI prints that sentence; nothing prints a traceback. | `test_cli.py`, `test_live_capture.py` |
 | One visual language | Tables, headings and severities come from `theme`. Severity is colour, shape and word together. Colour is for alarms, not decoration. `glyphs_for()` falls back to ASCII on consoles that need it. | `test_theme.py` |
-| Optional stays optional | A dependency lives in an extra (`[syn]`, `[live]`, `[tui]`, `[lab]`). It is imported inside the function that needs it, and a missing install becomes a hint, not an `ImportError`. | `test_live_capture.py` |
+| Optional stays optional | A dependency lives in an extra (`[syn]`, `[live]`, `[tui]`, `[lab]`, `[fast]`). It is imported inside the function that needs it, and a missing install becomes a hint, not an `ImportError`. | `test_live_capture.py` |
 | Typed and gated | `mypy --strict`, ruff and bandit clean. Coverage stays at or above 85%, with nothing excluded. | CI: Linux, macOS and Windows, Python 3.11 to 3.13 |
 
 ### Definition of done
@@ -697,7 +712,7 @@ Every push and pull request runs the full set:
 | --- | --- | --- |
 | Lint | ruff (`E,F,I,UP,B,SIM,C4`) | style, bug patterns, modern idiom |
 | Types | **mypy `--strict`** | the whole `src/` tree, no escapes |
-| Tests | pytest | **371 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13 |
+| Tests | pytest · cargo test | **401 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13; 36 Rust tests for the capture core |
 | Coverage | pytest-cov | **92%**, gated — the build fails below 85% |
 | Static analysis | bandit | insecure API use |
 | Semantic analysis | CodeQL | injection and taint flow, weekly as well as per-push |
@@ -711,7 +726,10 @@ to the moment before a commit exists.
 
 The coverage number is deliberately not 100%, and nothing is excluded from it.
 The two Textual views run headless under Textual's test pilot; live capture is
-tested against a stand-in socket and a stand-in for scapy, on every OS. What
+tested against a stand-in socket, a stand-in for scapy and a stand-in for the
+Rust core, on every OS. A separate CI job builds the Rust core's wheel on all
+three systems and runs `cargo test` and its integration tests, including live
+capture on loopback where the runner can capture. What
 stays uncovered is mostly defensive branches that need a real device to misbehave.
 
 ---
@@ -744,16 +762,84 @@ asks for `network_mode: host` and `NET_RAW`.
 | Reading a pcap / pcapng, replaying it through the detector | no |
 | OT identification (Modbus, IEC-104, S7comm) | no |
 | SYN / half-open scan | **yes** — raw sockets |
-| Live capture (`--live`) | **yes** — AF_PACKET on Linux; scapy over Npcap (Windows) or libpcap (macOS) |
+| Live capture (`--live`) | **yes** — the Rust core over libpcap/Npcap when it is installed; otherwise AF_PACKET on Linux, scapy over Npcap (Windows) or libpcap (macOS) |
 
-That is the operating system gating raw sockets, not Python. On Linux, live
-capture uses AF_PACKET from the standard library and needs nothing else. On
+That is the operating system gating raw sockets, not Python. Without anything
+extra, live capture on Linux uses AF_PACKET from the standard library. On
 Windows and macOS it goes through scapy and the system capture library:
 
 ```bash
 pip install 'pyscan[live]'        # scapy; on Windows also install Npcap (npcap.com)
 pyscan sniff --live --tui         # from an Administrator terminal on Windows
 ```
+
+### The fast back end
+
+For high-rate links there is an optional capture core written in Rust,
+`pyscan-capture`. It is its own wheel, so pyscan itself still installs with no
+Rust toolchain. It captures through libpcap on every OS: Npcap on Windows, the
+system libpcap on macOS and Linux. The library is loaded at run time, so
+building needs neither the Npcap SDK nor libpcap headers.
+
+```bash
+pip install ./rust/pyscan_capture   # builds the wheel (needs a stable Rust toolchain)
+pip install -e ".[fast]"            # now satisfied by the wheel just built
+```
+
+Once it is installed, `--backend auto` (the default) uses it whenever libpcap
+loads. It differs from the pure-Python back ends in four ways:
+
+- **It filters in the kernel.** The default filter is the OT ports the
+  detector reads, with or without a VLAN tag (`tcp port 502 or tcp port 2404 or
+  tcp port 102`). Other traffic is never copied up to pyscan. `--bpf "..."`
+  sets your own filter, and `--bpf ""` captures everything.
+- **It holds no GIL while it captures.** A Rust thread reads libpcap into a
+  bounded queue (65,536 frames, 64 MiB). When the queue is full it drops the
+  newest frames and counts them, so memory stays flat while the decoder catches
+  up.
+- **It hands frames over in batches**, already shaped as pyscan's
+  `(ts, linktype, bytes)` stream, with the usual `None` heartbeat on a quiet wire.
+- **It accepts the interface names people use.** On Windows, `--iface Ethernet`
+  works as well as `\Device\NPF_{GUID}`. With no `--iface`, it captures on
+  "any" on Linux, and on the interface that carries the default route
+  elsewhere.
+
+It needs the same privileges as any capture: Administrator on Windows (or
+Npcap installed without its admin-only option), root on macOS, and root or
+`CAP_NET_RAW` plus `CAP_NET_ADMIN` on Linux. The library must be present: Npcap
+on Windows, `libpcap0.8` or the equivalent on Linux. To use a particular
+libpcap build, such as PF_RING's, set `PYSCAN_LIBPCAP=/path/to/libpcap.so`.
+
+`python tools/bench_capture.py` measures both paths on the same large capture.
+It reads files, so it needs no live traffic. These figures come from an
+i9-13900H laptop with Windows 11, Python 3.14 and Npcap 1.88: best of 3
+runs, 1,000,000 frames per file, in frames on the wire per second.
+
+| Traffic | Path | Capture only | Capture + decode |
+| --- | --- | ---: | ---: |
+| all OT | pure Python (`read_pcap`) | 3.0 M | 296 k |
+| all OT | Rust core | 8.6 M | 321 k |
+| all OT | scapy | | 79 k |
+| 1 frame in 10 is OT | pure Python (`read_pcap`) | 3.0 M | 293 k |
+| 1 frame in 10 is OT | Rust core, no filter | 6.0 M | 318 k |
+| 1 frame in 10 is OT | Rust core, OT filter (the default) | | **3.1 M** |
+| 1 frame in 10 is OT | scapy | | 80 k |
+
+Three things follow from these numbers:
+
+- **Decoding sets the limit, not capture.** `packet.decode` runs in Python and
+  takes about 3 µs a frame, so both paths decode roughly 300,000 frames a
+  second. Before decoding, the Rust core hands frames to Python two to three
+  times as fast as the fastest pure-Python reader.
+- **The kernel filter is the big win on a real link.** When only 1 frame in 10
+  is OT traffic, Python decodes only that one. The Rust path then keeps up with
+  about ten times as many frames on the wire.
+- **It is four times as fast as scapy**, the back end Windows and macOS used
+  until now. scapy builds a Python packet object for every frame before pyscan
+  sees it.
+
+At 1–10 Gbps (1–15 million frames a second) the filter carries most of the
+load. Decoding in Rust as well is the next step.
 
 pyscan opens the capture before it draws anything, so a missing driver, library
 or privilege is reported as one plain sentence saying what to install or how

@@ -21,6 +21,16 @@ from pyscan.adapters.capture import live_capture as live
 from pyscan.domain.packet import LINKTYPE_ETHERNET, LINKTYPE_LINUX_SLL, LINKTYPE_RAW, decode
 
 _TCP = struct.pack(">HHIIBBHHH", 1111, 502, 0, 0, 0x50, 0x02, 0, 0, 0)
+@pytest.fixture(autouse=True)
+def _without_the_fast_back_end(monkeypatch):
+    """These tests are about the pure-Python back ends, extension or not.
+
+    With `pyscan-capture` installed, "auto" would pick it; hiding it keeps
+    each test on the back end it names. test_fast_capture.py covers the rest.
+    """
+    monkeypatch.setitem(sys.modules, "pyscan_capture", None)
+
+
 IP_PACKET = struct.pack(
     ">BBHHHBBH4s4s", 0x45, 0, 20 + len(_TCP), 0, 0, 64, 6, 0,
     socket.inet_aton("1.1.1.1"), socket.inet_aton("2.2.2.2"),

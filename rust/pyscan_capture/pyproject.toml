@@ -1,0 +1,28 @@
+[build-system]
+requires = ["maturin>=1.5,<2"]
+build-backend = "maturin"
+
+[project]
+name = "pyscan-capture"
+version = "0.1.0"
+description = "High-throughput libpcap capture core for pyscan (optional accelerated back end)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Zoel Arias Manchón" }]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: System :: Networking :: Monitoring",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/Zoel-Manchon/pyscan"
+
+[tool.maturin]
+# One abi3 wheel per platform serves every CPython from 3.11 on.
+features = ["python", "pyo3/extension-module"]
+module-name = "pyscan_capture"
