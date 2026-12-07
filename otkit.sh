@@ -12,26 +12,40 @@ RUN="$DC run --rm otkit"
 pause(){ read -rp $'\nPress Enter to return to the menu... ' _; }
 have_img(){ docker image inspect pyscan-otkit:latest >/dev/null 2>&1; }
 
+# The same rule as pyscan's own screens: grey for everything normal, colour
+# only for what needs attention. Plain text when the output is not a terminal.
+if [ -t 1 ]; then
+  B=$'\e[1m'; G=$'\e[38;2;151;161;171m'; S=$'\e[38;2;106;166;222m'
+  W=$'\e[38;2;227;195;65m'; R=$'\e[0m'
+else
+  B=""; G=""; S=""; W=""; R=""
+fi
+item(){ printf "  %s%s%s  %-34s%s%s%s\n" "$S" "$1" "$R" "$2" "$G" "${3:-}" "$R"; }
+group(){ printf "  %s%s%s\n" "$G" "$1" "$R"; }
+
 while true; do
   clear
-  cat <<'BANNER'
-  ==================================================
-    OT COMMAND  ·  blue team  ·  ICS exercise kit
-  ==================================================
-BANNER
-  have_img && echo "  [image ready]" || echo "  [image NOT built -> press b first]"
+  printf "\n  %sOT command centre%s\n" "$B" "$R"
+  printf "  %spyscan exercise kit: detection, capture and inventory for an ICS exercise%s\n\n" "$G" "$R"
+  if have_img; then printf "  %sImage ready%s\n\n" "$G" "$R"
+  else printf "  %sImage not built yet. Press b first.%s\n\n" "$W" "$R"; fi
+  item b "Build or refresh the Docker image"
   echo
-  echo "  b) Build / refresh the Docker image"
-  echo "  1) OT command centre, LIVE   (real capture off the NIC)"
-  echo "  2) OT command centre, replay (practise against capture.pcap)"
-  echo "  3) Generate a practice capture with an attack inside it"
-  echo "  4) Mini-IDS in the terminal, live (no TUI)"
-  echo "  5) pyscan sweep   (network inventory, throttled)"
-  echo "  6) pyscan scan    (identify one host / PLC)"
-  echo "  7) pyscan sniff --live --tui"
-  echo "  8) Run the test suite"
-  echo "  9) Shell inside the container"
-  echo "  0) Quit"
+  group "Detect"
+  item 1 "Command centre, watch interface" "live capture off the NIC"
+  item 2 "Command centre, replay capture" "practise against capture.pcap"
+  item 3 "Write a practice capture" "an attack inside it, for option 2"
+  item 4 "Alarms in the terminal, live" "no TUI"
+  echo
+  group "Inventory and capture"
+  item 5 "Sweep a network" "throttled to 5 probes per second"
+  item 6 "Identify one host or PLC" "read-only, throttled"
+  item 7 "Packet sniffer, live"
+  echo
+  group "Kit"
+  item 8 "Run the test suite"
+  item 9 "Shell inside the container"
+  item 0 "Quit"
   echo
   read -rp "  Option: " opt
   case "${opt:-}" in
@@ -57,6 +71,6 @@ BANNER
     8) $DC run --rm -v "$(pwd)":/repo -w /repo otkit sh -c "pip install -e '.[dev]' -q && pytest -q" || true; pause;;
     9) $RUN bash || true;;
     0) exit 0;;
-    *) echo "  not a valid option"; sleep 1;;
+    *) printf "  %s'%s' is not an option. Pick one of the keys on the left.%s\n" "$W" "${opt:-}" "$R"; sleep 1;;
   esac
 done

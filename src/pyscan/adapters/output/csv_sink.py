@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import TextIO
 
+from pyscan.adapters.output.sanitize import safe_cell
 from pyscan.domain.models import ScanReport
 
 _FIELDS = ["port", "state", "service", "product", "version", "latency_ms", "banner"]
@@ -41,10 +42,12 @@ class CsvSink:
                     {
                         "port": p.port,
                         "state": p.state.value,
-                        "service": p.service or "",
-                        "product": p.product or "",
-                        "version": p.version or "",
+                        # Banners and product strings are chosen by the device
+                        # that was scanned: never let one run as a formula.
+                        "service": safe_cell(p.service),
+                        "product": safe_cell(p.product),
+                        "version": safe_cell(p.version),
                         "latency_ms": round(p.latency_ms, 2) if p.latency_ms is not None else "",
-                        "banner": p.banner or "",
+                        "banner": safe_cell(p.banner),
                     }
                 )

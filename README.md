@@ -12,7 +12,7 @@
 [![CI](https://github.com/Zoel-Manchon/pyscan/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Zoel-Manchon/pyscan/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Zoel-Manchon/pyscan/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/Zoel-Manchon/pyscan/actions/workflows/codeql.yml)
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11_|_3.12_|_3.13-3776AB?style=flat-square&logo=python&logoColor=white)
-![coverage](https://img.shields.io/badge/coverage-89%25-3FB950?style=flat-square)
+![coverage](https://img.shields.io/badge/coverage-91%25-3FB950?style=flat-square)
 ![mypy strict](https://img.shields.io/badge/mypy-strict-2A6DB0?style=flat-square)
 ![OT Modbus - IEC-104 - S7comm](https://img.shields.io/badge/OT-Modbus_--_IEC--104_--_S7comm-E8B339?style=flat-square)
 ![license MIT](https://img.shields.io/badge/license-MIT-2A3340?style=flat-square)
@@ -35,8 +35,8 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 | **What it is** | Two products in one core. A **red-team-shaped** scanner (six techniques, five protocols, CIDR sweep) and a **blue-team-shaped** monitor (an ICS intrusion detector with ATT&CK mapping), built on the same pure protocol codecs. |
 | **The one idea** | The engine never changes. A new scan technique is a new file and one `@register` line. A new output format is one interface. A whole second product — the IDS — is a new rule module over decoders that already existed. |
 | **Where the line is** | Probing (I/O) is kept apart from identifying (pure logic). The domain knows nothing about sockets, files, the terminal or Typer, so every rule and every codec is testable in memory. |
-| **Built with** | Python 3.11+ · asyncio · Typer · rich · Textual. scapy is optional and only for the raw SYN scan. |
-| **Quality** | **255 tests**, **89% coverage** (gated in CI), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
+| **Built with** | Python 3.11+ · asyncio · Typer · rich · Textual. scapy is optional: the raw SYN scan, and live capture on Windows and macOS. |
+| **Quality** | **301 tests**, **91% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
 | **OT posture** | Read-only, and meant for simulators. On live ICS gear the scan can *be* the incident. |
 | **Try it** | `pip install -e ".[dev,tui]"` then `pyscan lab capture.pcap && pyscan monitor capture.pcap --hmi 10.10.30.10` |
 
@@ -88,8 +88,13 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
   S7comm traffic against a baseline of who is allowed to drive the process, and
   raises severity-rated alerts mapped to MITRE ATT&CK for ICS, each with the
   action a responder should actually take.
-- **Two TUIs** — a live scrolling packet view, and an OT command centre with an
-  evidence timeline and a one-keystroke Markdown incident report.
+- **Two TUIs** — a live scrolling packet view, and an OT command centre laid
+  out like the HMI it watches: an annunciator that lights one tile per alarm
+  priority, an evidence timeline, and a one-keystroke (F8) Markdown incident
+  report.
+- **One visual language** — the CLI and both TUIs share one palette
+  (`adapters/output/theme.py`) built on the high-performance HMI rule: normal
+  is grey, and colour means an alarm. A closed port is never red.
 - **A practice lab** — `pyscan lab` writes a capture with a full attack inside
   it, built from the standard library alone.
 
@@ -99,7 +104,7 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 
 ```bash
 pip install -e ".[dev,tui]"     # or: make dev
-pytest -q                        # 255 passing, 89% covered
+pytest -q                        # 301 passing, 91% covered
 ```
 
 ### The offline demo — no network, no privileges, sixty seconds
@@ -111,19 +116,29 @@ pyscan monitor capture.pcap \
 ```
 
 ```
-[  MEDIUM] 22:13:26  10.10.30.142 -> 10.10.30.21     Modbus  New connection (SYN) to OT port 502
-           ATT&CK: T0846 Remote System Discovery
-           Action: Unexpected talker reaching OT. Watch it: this is the prelude.
-[  MEDIUM] 22:13:27  10.10.30.142 -> 10.10.30.21     Modbus  Reconnaissance - FC43 Read Device Identification
-           ATT&CK: T0888 Remote System Information Discovery
-           Action: Enumeration usually precedes the write. Track this source now.
-[CRITICAL] 22:13:30  10.10.30.142 -> 10.10.30.21     Modbus  WRITE to the process - FC6 Write Single Register
-           ATT&CK: T0855 Unauthorized Command Message / T0836 Modify Parameter
-           Action: Confirm the source is not the HMI, then isolate it. Do NOT reboot the PLC.
-[CRITICAL] 22:13:33  10.10.30.142 -> 10.10.40.7      IEC-104  CONTROL COMMAND - C_SC_NA single command
-           ATT&CK: T0855 Unauthorized Command Message
-           Action: A legitimate command from an illegitimate source is the Industroyer signature.
+ ▼ MEDIUM    22:13:26  10.10.30.142 → 10.10.30.21  Modbus  New connection (SYN) to OT port 502
+             ATT&CK: T0846 Remote System Discovery
+             Action: Unexpected talker reaching OT. Watch it: this is the prelude.
+ ▼ MEDIUM    22:13:27  10.10.30.142 → 10.10.30.21  Modbus  Reconnaissance - FC43 Read Device Identification
+             ATT&CK: T0888 Remote System Information Discovery
+             Action: Enumeration usually precedes the write. Track this source now.
+ ◆ CRITICAL  22:13:30  10.10.30.142 → 10.10.30.21  Modbus  WRITE to the process - FC6 Write Single Register
+             ATT&CK: T0855 Unauthorized Command Message / T0836 Modify Parameter
+             Action: Confirm the source is not the HMI, then isolate it. Do NOT reboot the PLC.
+ ◆ CRITICAL  22:13:33  10.10.30.142 → 10.10.40.7  IEC-104  CONTROL COMMAND - C_SC_NA single command
+             ATT&CK: T0855 Unauthorized Command Message
+             Action: A legitimate command from an illegitimate source is the Industroyer signature.
+
+Summary ──────────────────────────────────────────────────────────────────────────────────────────
+15 OT packets reviewed, 9 alerts raised
+◆ 3 CRITICAL   ▲ 2 HIGH   ▼ 4 MEDIUM   ○ 0 INFO
+Hostile sources: 10.10.30.142
 ```
+
+Severity is coded three ways, the way an ISA-18.2 alarm indicator is: colour,
+shape (◆ ▲ ▼ ○) and text, so it still reads on a monochrome terminal or to a
+colour-blind analyst. Everything that is not an alarm stays grey. On a console
+that cannot encode the shapes, ASCII stand-ins take their place.
 
 Then open the command centre over the same capture:
 
@@ -167,7 +182,7 @@ pyscan scan 127.0.0.1 -p 102  --type s7comm
 pyscan sniff capture.pcapng                        # pcap or pcapng
 pyscan sniff capture.pcapng --proto tcp --count 50
 pyscan sniff capture.pcapng --tui
-sudo pyscan sniff --live --iface eth0 --tui        # live capture (Linux, root)
+sudo pyscan sniff --live --iface eth0 --tui        # live capture (root / Administrator)
 
 pyscan monitor capture.pcapng --hmi 10.10.30.10 --report incident.md
 sudo pyscan monitor --live --iface eth0 --tui      # the command centre, live
@@ -332,7 +347,7 @@ exercised against a capture.
 ```mermaid
 flowchart LR
     F1["capture file<br/><i>pcap / pcapng</i>"] --> DEC
-    F2["live interface<br/><i>AF_PACKET</i>"] --> DEC
+    F2["live interface<br/><i>AF_PACKET · Npcap / libpcap</i>"] --> DEC
     DEC["packet.decode<br/><i>pure</i>"] --> PAY["transport payload"]
     PAY --> RULES
 
@@ -470,8 +485,9 @@ src/pyscan/
 │   ├── strategies/                tcp_connect · syn · udp · modbus · iec104 · s7comm
 │   ├── discovery/                 tcp_ping
 │   ├── capture/                   pcap_reader (pcap + pcapng) · pcap_writer · live_capture
-│   └── output/                    table · json · csv · network_* · packet_table
-│                                  alert_console · incident_report · sniff_tui · monitor_tui
+│   └── output/                    theme (the shared look) · table · json · csv · network_*
+│                                  packet_table · alert_console · incident_report
+│                                  sniff_tui · monitor_tui
 └── cli/                        main (Typer) · banner
 ```
 
@@ -479,15 +495,153 @@ src/pyscan/
 
 ## How to extend
 
-| Want to add… | Do this | Touches the engine? |
+The engine does not change when pyscan grows. `ScanService`, `SweepService` and
+`MonitorService` stay as they are when you add a technique, a protocol, a rule, an
+output or a capture source. What you add is a pure module, an adapter, and the
+line in `cli/main.py` that wires it in. This section is the contract for doing
+that. For each extension point it gives what you implement, where it lives, how
+it is wired in, and which tests prove it.
+
+### Extension points
+
+**Scanning**
+
+| Extension | Contract | Add it in | Wire it in | Proven by |
+| --- | --- | --- | --- | --- |
+| Scan technique (FIN, Xmas, ACK) | `ScanStrategy`: `async scan_port(host, port, timeout) -> PortResult` | a module in `adapters/strategies/`, decorated `@register("name")` | one import in `adapters/strategies/__init__.py`. `--type` and `pyscan strategies` then list it | `test_tcp_connect.py`, `test_ot_strategies.py` |
+| Host discovery (ICMP, ARP) | `HostDiscovery`: `async is_up(host, timeout) -> bool` | `adapters/discovery/` | the `discovery=` argument to `SweepService` in `cli/main.py` | `test_sweep.py` |
+| Product fingerprint | one `_Signature` row, with optional `product` and `version` groups | `domain/fingerprint.py`, most specific first | none | `test_fingerprint.py` |
+| Service name | one `port: name` entry | `_WELL_KNOWN` in `domain/well_known.py` | none | `test_fingerprint.py` |
+| UDP probe payload | one `port: bytes` entry | `_PROBES` in `domain/udp_probes.py` | none | `test_udp_probes.py` |
+
+**Detection**
+
+| Extension | Contract | Add it in | Wire it in | Proven by |
+| --- | --- | --- | --- | --- |
+| Detection rule | `Packet -> list[Alert]`, raised through `Detector._alert` so the counters stay right | a method on `Detector` in `domain/ot_detect.py` | its protocol's branch in `Detector.feed` | `test_ot_detect.py` |
+| ATT&CK technique | `"T0000 Name"` in `Alert.technique`; several are joined with ` / ` | its tactic in `TECHNIQUE_TACTIC`, `domain/attack_ics.py` | none: the report places it on the kill chain | `test_incident_report.py` |
+| Containment step | technique ids mapped to one checklist line | `_EXTRA_ACTIONS` in `adapters/output/incident_report.py` | none | `test_incident_report.py` |
+| Alert consumer (syslog, webhook, ticketing) | iterate `MonitorService.run(source, cancelled)`, which yields `Alert` | `adapters/output/` | the `monitor` command in `cli/main.py` | `test_ot_codecs.py` |
+
+**Capture**
+
+| Extension | Contract | Add it in | Wire it in | Proven by |
+| --- | --- | --- | --- | --- |
+| Capture file format | `Iterator[(ts, linktype, bytes)]`, read on demand | a reader in `adapters/capture/pcap_reader.py` | the magic-number dispatch in `read_pcap`. `open_capture` then checks the header up front for free | `test_capture_formats.py`, `test_streaming.py` |
+| Live capture back end (PF_RING, eBPF, remote tap) | `start(deliver) -> stop`, turned into a frame stream with `None` heartbeats by `queue_stream` | `adapters/capture/live_capture.py` | the dispatch in `live_capture()` | `test_live_capture.py` |
+| Link type | raw link-layer bytes in, `Packet` out | a branch in `domain/packet.decode`. Library-specific numbering goes in `live_capture.normalise` | none | `test_packet.py`, `test_live_capture.py` |
+
+**Presentation**
+
+| Extension | Contract | Add it in | Wire it in | Proven by |
+| --- | --- | --- | --- | --- |
+| Scan or sweep output (SQLite, SIEM, syslog) | `ResultSink` / `NetworkSink`: `emit(report)` | `adapters/output/` | one `sinks.append(...)` behind a CLI option in `cli/main.py` | `test_adapters.py`, `test_csv_sink.py` |
+| Console view | the renderers in `adapters/output/theme.py`: `data_table`, `heading`, `severity_badge`, `alert_block`, `untrusted` | `adapters/output/` | the command in `cli/main.py` | `test_theme.py` |
+| Textual view | `install_textual_theme(app)` and the shared `TUI_CSS` | `adapters/output/` | the command's `--tui` path | `test_sniff_tui.py`, `test_monitor_tui.py` |
+
+### In code
+
+A scan technique is a class with the right shape and a name. Constructors take
+`**options`, because the CLI hands every strategy the same options
+(`grab_banner`, for one):
+
+```python
+# adapters/strategies/fin.py   (then add `fin` to adapters/strategies/__init__.py)
+from pyscan.adapters.strategies.registry import register
+from pyscan.domain.models import PortResult, PortState
+
+
+@register("fin")
+class FinScan:
+    name = "fin"
+
+    def __init__(self, **_options: object) -> None: ...
+
+    async def scan_port(self, host: str, port: int, timeout: float) -> PortResult:
+        ...  # probe here; work out what the reply means in domain/
+        return PortResult(port, PortState.FILTERED)
+```
+
+An alert consumer needs no hook at all. It reads the same stream the console
+and the command centre read, from a file or from the wire:
+
+```python
+from pyscan.adapters.capture.pcap_reader import open_capture
+from pyscan.application.monitor_service import MonitorService
+from pyscan.domain.ot_detect import Baseline, Detector
+
+service = MonitorService(Detector(Baseline.of(hmi="10.10.30.10")))
+for alert in service.run(open_capture("plant.pcapng")):
+    forward(alert)  # alert.src and alert.summary carry device text: sanitise first
+```
+
+### Playbook: a new OT protocol, end to end
+
+A protocol is the one extension that touches both products, so it is the one
+with a fixed order. The example is EtherNet/IP on TCP 44818.
+
+1. **Codec.** Write `domain/enip.py`: framing, plus a classifier that sorts each
+   message by what it does to the plant, the way `modbus.classify_function`
+   does. It takes bytes and returns dataclasses. It never opens a socket.
+2. **Probe.** Write `adapters/strategies/enip.py`, decorated `@register("enip")`.
+   It sends one read-only identity request and returns the answer as the banner.
+   Its docstring opens with a `SAFETY:` paragraph, like the other three OT
+   strategies. Import it in `adapters/strategies/__init__.py`.
+3. **Identify.** Add a signature row in `fingerprint.py` and the service name in
+   `well_known.py`.
+4. **Watch.** Add `OT_PORTS[44818] = "EtherNet/IP"`. That one line also makes the
+   packet table and the sniff view label the protocol. Then write an `_enip` rule
+   method and its branch in `Detector.feed`. The chain ends in `else` (S7comm)
+   today, so a fourth protocol turns that `else` into an explicit `elif`.
+5. **Map.** Give every technique the new rules raise its tactic in
+   `TECHNIQUE_TACTIC`. Without one, the incident report files it under "Other".
+   If a technique needs a specific response, add it to `_EXTRA_ACTIONS`.
+6. **Teach.** Add a row to the command centre's `ATTACK_ROWS` reference card, and
+   to the [Detection rules](#detection-rules) table above.
+7. **Rehearse.** Add frame builders to `domain/ot_traffic.py`, so the rules are
+   tested against real bytes rather than hand-typed hex.
+8. **Prove.** Test the codec on valid, truncated and hostile input. Test the
+   strategy against the local `tcp_server` fixture. Test each rule three ways:
+   from the HMI, from an unknown station, and with no baseline. Those are the
+   three severities a rule can produce.
+
+### Requirements for every extension
+
+| Requirement | What it means | Held by |
 | --- | --- | --- |
-| A scan technique (FIN, Xmas, ACK) | new file in `adapters/strategies/`, one `@register("name")` | no |
-| A new OT protocol | pure codec in `domain/`, thin strategy in `adapters/strategies/` | no |
-| A detection rule | one method in `domain/ot_detect.py` | no |
-| An output format (SQLite, syslog) | implement `ResultSink` / `NetworkSink` | no |
-| A discovery method (ICMP, ARP) | implement `HostDiscovery` | no |
-| Detection for a new product | one regex row in `fingerprint.py` | no |
-| A new capture container | one reader yielding `(ts, linktype, bytes)` | no |
+| Pure core | `domain/` imports no sockets, files, terminal or framework. It takes bytes and returns dataclasses. | review, and a domain suite that runs with no network |
+| Read-only on OT | A strategy may ask a device who it is. It never writes, controls or fuzzes, and sends one request per port. | review, and the `SAFETY:` docstring on every OT strategy |
+| Device text stays inert | Any string that came off the network goes through `theme.untrusted()` or `safe_text()` before a terminal or a report, and through `safe_cell()` before a spreadsheet. | `test_sanitize.py` |
+| Bounded memory | Take iterables and stream them; never `list()` a capture. Views cap what they keep (`MAX_ROWS`, `max_lines`). A live queue drops packets rather than grow. | `test_streaming.py`, `test_live_capture.py` |
+| Stoppable | When idle, a live source yields `None`. A consumer skips it, and checks for cancellation on every item, heartbeats included. | `test_ot_codecs.py` |
+| Fails early, in one sentence | Open devices and files before any screen is drawn. Raise `RuntimeError` or `ValueError` saying what to install or how to run it. The CLI prints that sentence; nothing prints a traceback. | `test_cli.py`, `test_live_capture.py` |
+| One visual language | Tables, headings and severities come from `theme`. Severity is colour, shape and word together. Colour is for alarms, not decoration. `glyphs_for()` falls back to ASCII on consoles that need it. | `test_theme.py` |
+| Optional stays optional | A dependency lives in an extra (`[syn]`, `[live]`, `[tui]`, `[lab]`). It is imported inside the function that needs it, and a missing install becomes a hint, not an `ImportError`. | `test_live_capture.py` |
+| Typed and gated | `mypy --strict`, ruff and bandit clean. Coverage stays at or above 85%, with nothing excluded. | CI: Linux, macOS and Windows, Python 3.11 to 3.13 |
+
+### Definition of done
+
+- [ ] The contract is implemented and wired; `pyscan --help` (and `pyscan strategies`, for a technique) shows it.
+- [ ] Tests sit beside the existing ones for that area. Anything that parses bytes is tested on truncated, oversized and hostile input.
+- [ ] `make check` passes locally: ruff, mypy, pytest with the coverage gate, bandit, pip-audit.
+- [ ] Nothing was added to the coverage `omit` list.
+- [ ] New techniques are mapped in `attack_ics.py`, and new rules appear in the Detection rules table.
+- [ ] The README's layout and tables match the code, and no runtime dependency was added outside an extra.
+- [ ] Anything security-relevant found along the way is reported privately, as [SECURITY.md](SECURITY.md) describes.
+
+### What outside code can rely on
+
+Extending pyscan in this repository means editing the tables above, underscored
+names included. Code that lives outside it should build only on the names the
+tests pin:
+
+- the protocols in `domain/ports.py`, and `register`, `get_strategy` and `available`;
+- `Alert`, `Severity`, `Baseline` and `Detector.feed`;
+- `MonitorService.run(source, cancelled)`;
+- the frame stream: `(ts, linktype, bytes)` items, with `None` heartbeats from live sources;
+- the `theme` renderers, and `safe_text` / `safe_cell`.
+
+Names that begin with an underscore are internal and may change without notice.
 
 ---
 
@@ -499,8 +653,8 @@ Every push and pull request runs the full set:
 | --- | --- | --- |
 | Lint | ruff (`E,F,I,UP,B,SIM,C4`) | style, bug patterns, modern idiom |
 | Types | **mypy `--strict`** | the whole `src/` tree, no escapes |
-| Tests | pytest | **255 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13 |
-| Coverage | pytest-cov | **89%**, gated — the build fails below 85% |
+| Tests | pytest | **301 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13 |
+| Coverage | pytest-cov | **91%**, gated — the build fails below 85% |
 | Static analysis | bandit | insecure API use |
 | Semantic analysis | CodeQL | injection and taint flow, weekly as well as per-push |
 | Dependencies | pip-audit | known CVEs |
@@ -511,11 +665,10 @@ Every push and pull request runs the full set:
 Locally, `make check` runs all of it. `pre-commit install` moves the same gates
 to the moment before a commit exists.
 
-The coverage number is deliberately not 100%. Three modules are excluded and
-named in `pyproject.toml`: the two Textual views and the AF_PACKET capture loop,
-none of which can run without a TTY or root. They are kept thin precisely so
-that the untested surface stays small and obvious — all three together hold no
-branching logic worth the name.
+The coverage number is deliberately not 100%, and nothing is excluded from it.
+The two Textual views run headless under Textual's test pilot; live capture is
+tested against a stand-in socket and a stand-in for scapy, on every OS. What
+stays uncovered is mostly defensive branches that need a real device to misbehave.
 
 ---
 
@@ -547,11 +700,20 @@ asks for `network_mode: host` and `NET_RAW`.
 | Reading a pcap / pcapng, replaying it through the detector | no |
 | OT identification (Modbus, IEC-104, S7comm) | no |
 | SYN / half-open scan | **yes** — raw sockets |
-| Live capture (`--live`) | **yes** — Linux AF_PACKET |
+| Live capture (`--live`) | **yes** — AF_PACKET on Linux; scapy over Npcap (Windows) or libpcap (macOS) |
 
-That is the operating system gating raw sockets, not Python. On Windows the
-privileged paths want admin plus Npcap, or WSL2. pyscan prints a clear hint
-instead of a traceback when it lacks what it needs.
+That is the operating system gating raw sockets, not Python. On Linux, live
+capture uses AF_PACKET from the standard library and needs nothing else. On
+Windows and macOS it goes through scapy and the system capture library:
+
+```bash
+pip install 'pyscan[live]'        # scapy; on Windows also install Npcap (npcap.com)
+pyscan sniff --live --tui         # from an Administrator terminal on Windows
+```
+
+pyscan opens the capture before it draws anything, so a missing driver, library
+or privilege is reported as one plain sentence saying what to install or how
+to run it, never as a traceback inside the TUI.
 
 ---
 

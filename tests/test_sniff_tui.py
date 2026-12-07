@@ -48,3 +48,25 @@ def test_tui_renders_packets_from_source():
 
     asyncio.run(drive())
 
+
+
+def test_pausing_holds_packets_instead_of_dropping_them():
+    app = SniffApp(iter(_frames()), "test")
+
+    async def drive():
+        async with app.run_test() as pilot:
+            await pilot.press("p")  # pause before, or while, the packets arrive
+            for _ in range(40):
+                await asyncio.sleep(0.05)
+                if app._finished:
+                    break
+            await pilot.pause()
+            assert app._finished
+            assert app._n + len(app._held) == 3  # every packet is shown or held
+
+            await pilot.press("p")  # resume: the held packets appear
+            await pilot.pause()
+            assert not app._held
+            assert app.query_one("#packets", DataTable).row_count == 3
+
+    asyncio.run(drive())

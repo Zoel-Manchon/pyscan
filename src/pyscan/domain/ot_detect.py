@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 
 from pyscan.domain import iec104, modbus, s7comm
+from pyscan.domain.attack_ics import split_techniques
 from pyscan.domain.packet import Packet
 
 # Addresses arrive either as a CLI string or as an already-split iterable.
@@ -107,6 +108,10 @@ class Detector:
     alerts: int = 0
     hostile_sources: set[str] = field(default_factory=set)
     observed_operations: set[str] = field(default_factory=set)
+    # What the incident report needs to describe the run without keeping every
+    # alert: how many of each priority, and how often each technique was seen.
+    severity_counts: dict[Severity, int] = field(default_factory=dict)
+    technique_counts: dict[str, int] = field(default_factory=dict)
     _seen_talkers: set[tuple[str, str]] = field(default_factory=set, repr=False)
 
     # -- rule helpers -------------------------------------------------------
@@ -138,6 +143,10 @@ class Detector:
         action: str,
     ) -> Alert:
         self.alerts += 1
+        self.severity_counts[severity] = self.severity_counts.get(severity, 0) + 1
+        for technique_id, name in split_techniques(technique):
+            key = f"{technique_id} {name}"
+            self.technique_counts[key] = self.technique_counts.get(key, 0) + 1
         if self._unauthorised(pkt.src) and severity is not Severity.INFO:
             self.hostile_sources.add(str(pkt.src))
         return Alert(

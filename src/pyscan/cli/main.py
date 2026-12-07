@@ -9,16 +9,19 @@ during a scan, so machine-readable output stays clean.
 from __future__ import annotations
 
 import asyncio
+import itertools
 from collections.abc import Iterator
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import TypeAlias
+from typing import Any, TypeAlias
 
 import typer
+from rich.console import Console
+from rich.text import Text
 
-from pyscan.adapters.capture.pcap_reader import read_pcap
+from pyscan.adapters.capture.pcap_reader import open_capture, read_pcap
 from pyscan.adapters.capture.pcap_writer import write_pcap
 from pyscan.adapters.discovery.tcp_ping import TcpPingDiscovery
+from pyscan.adapters.output import theme
 from pyscan.adapters.output.alert_console import AlertConsoleSink
 from pyscan.adapters.output.csv_sink import CsvSink
 from pyscan.adapters.output.json_sink import JsonSink
@@ -34,7 +37,7 @@ from pyscan.cli.banner import render as render_banner
 from pyscan.domain.models import Protocol, ScanTarget
 from pyscan.domain.ot_detect import Baseline, Detector, Severity
 from pyscan.domain.ot_traffic import build_frames
-from pyscan.domain.packet import decode
+from pyscan.domain.packet import Packet, decode
 from pyscan.domain.port_spec import parse_port_spec
 from pyscan.domain.ports import NetworkSink, ResultSink
 from pyscan.domain.targets import expand_targets
@@ -50,11 +53,58 @@ DEFAULT_SWEEP_PORTS = (
     "993,995,1723,3306,3389,5432,5900,8080,8443"
 )
 
+
+
+def _theme_help() -> None:
+    """Give Typer's help and error screens pyscan's palette.
+
+    Typer reads these module globals each time it draws, so setting them once
+    at import is enough. If a future Typer renames one, help still works; it
+    just falls back to Typer's own colours.
+    """
+    try:
+        from typer import rich_utils
+    except ImportError:  # pragma: no cover - Typer without rich
+        return
+    accent = f"bold {theme.SIGNAL}"
+    for name, style in {
+        "STYLE_OPTION": accent,
+        "STYLE_SWITCH": accent,
+        "STYLE_NEGATIVE_OPTION": accent,
+        "STYLE_NEGATIVE_SWITCH": accent,
+        "STYLE_TYPES": theme.MUTED,
+        "STYLE_METAVAR": theme.MUTED,
+        "STYLE_USAGE": f"bold {theme.STEEL}",
+        "STYLE_USAGE_COMMAND": "bold",
+        "STYLE_HELPTEXT": theme.MUTED,
+        "STYLE_OPTION_DEFAULT": theme.MUTED,
+        "STYLE_OPTION_ENVVAR": theme.MUTED,
+        "STYLE_REQUIRED_SHORT": theme.CRITICAL,
+        "STYLE_REQUIRED_LONG": theme.CRITICAL,
+        "STYLE_OPTIONS_PANEL_BORDER": theme.RULE,
+        "STYLE_COMMANDS_PANEL_BORDER": theme.RULE,
+        "STYLE_COMMANDS_TABLE_FIRST_COLUMN": accent,
+        "STYLE_ERRORS_PANEL_BORDER": theme.CRITICAL,
+        "STYLE_ERRORS_SUGGESTION": theme.MUTED,
+        "STYLE_ABORTED": theme.CRITICAL,
+    }.items():
+        if hasattr(rich_utils, name):
+            setattr(rich_utils, name, style)
+
+
+_theme_help()
+
 app = typer.Typer(
     add_completion=False,
     no_args_is_help=False,
-    help="pyscan — a modular port, OT-protocol and traffic scanner.",
+    help="pyscan: port and OT-protocol scanner, packet sniffer and ICS intrusion detector.",
 )
+
+# Results go to stdout and errors to stderr. The progress line shares stdout's
+# console on purpose: rich then prints results above it and clears it cleanly,
+# and it is only drawn on an interactive terminal, so a pipe sees results only.
+_out = Console()
+_err = Console(stderr=True)
 
 
 @app.callback(invoke_without_command=True)
@@ -117,7 +167,7 @@ def scan(
     except RuntimeError as exc:  # e.g. SYN scan without scapy
         _fail(str(exc))
 
-    sinks: list[ResultSink] = [TableSink(show_all=show_all)]
+    sinks: list[ResultSink] = [TableSink(show_all=show_all, console=_out)]
     if json_out is not None:
         sinks.append(JsonSink(path=json_out))
     if csv_out is not None:
@@ -126,16 +176,17 @@ def scan(
     target = ScanTarget(host=host, ports=tuple(port_list), protocol=Protocol.TCP)
     service = ScanService(strategy=strategy, sinks=sinks)
     try:
-        asyncio.run(
-            service.run(
-                target,
-                concurrency=concurrency,
-                timeout=timeout,
-                max_rate=max_rate,
-                retries=retries,
-                prefer_ipv6=ipv6,
+        with _working(f"Scanning {host}, {_plural(len(port_list), 'port')} with {scan_type}"):
+            asyncio.run(
+                service.run(
+                    target,
+                    concurrency=concurrency,
+                    timeout=timeout,
+                    max_rate=max_rate,
+                    retries=retries,
+                    prefer_ipv6=ipv6,
+                )
             )
-        )
     except RuntimeError as exc:  # e.g. SYN scan without raw-socket privileges
         _fail(str(exc))
 
@@ -172,7 +223,7 @@ def sweep(
     except KeyError as exc:
         raise typer.BadParameter(str(exc)) from exc
 
-    sinks: list[NetworkSink] = [NetworkTableSink(detail=detail)]
+    sinks: list[NetworkSink] = [NetworkTableSink(detail=detail, console=_out)]
     if json_out is not None:
         sinks.append(NetworkJsonSink(path=json_out))
 
@@ -184,15 +235,16 @@ def sweep(
         sinks=sinks,
     )
     try:
-        asyncio.run(
-            service.run(
-                network,
-                timeout=timeout,
-                discover=discovery,
-                max_rate=max_rate,
-                retries=retries,
+        with _working(f"Sweeping {network}"):
+            asyncio.run(
+                service.run(
+                    network,
+                    timeout=timeout,
+                    discover=discovery,
+                    max_rate=max_rate,
+                    retries=retries,
+                )
             )
-        )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
 
@@ -207,33 +259,44 @@ def sniff(
     ),
     count: int | None = typer.Option(None, "--count", "-n", help="Stop after N packets."),
     tui: bool = typer.Option(False, "--tui", help="Open the live scrolling TUI."),
-    live: bool = typer.Option(False, "--live", help="Capture live (Linux, root)."),
+    live: bool = typer.Option(
+        False, "--live", help="Capture live (root; on Windows/macOS also pyscan[live] and Npcap/libpcap)."
+    ),
     iface: str | None = typer.Option(None, "--iface", "-i", help="Interface, e.g. eth0."),
 ) -> None:
     """Decode packets from a capture (table or --tui), or capture live (--live)."""
     if live:
         source = _open_live(iface)
-        _run_sniff_tui(source, f"pyscan sniff · live{(' · ' + iface) if iface else ''}")
+        _run_sniff_tui(source, f"live on {iface or 'every interface'}")
         return
 
     if capture is None:
         raise typer.BadParameter("Provide a .pcap/.pcapng file, or use --live to capture.")
 
     if tui:
-        frames = list(_read_capture(capture))
-        _run_sniff_tui(iter(frames), f"pyscan sniff · {capture.name}")
+        # Streamed, not loaded: the header is checked now, packets are read as
+        # the view asks for them, so a multi-gigabyte capture opens at once.
+        _run_sniff_tui(_open_capture(capture), capture.name)
         return
 
     want = proto.upper() if proto else None
-    packets = []
-    for ts, linktype, frame in _read_capture(capture):
-        pkt = decode(frame, linktype, ts)
-        if want and pkt.protocol != want:
-            continue
-        packets.append(pkt)
-        if count and len(packets) >= count:
-            break
-    PacketTableSink().emit(packets)
+    seen = 0
+
+    def matching() -> Iterator[Packet]:
+        nonlocal seen
+        for ts, linktype, frame in _read_capture(capture):
+            seen += 1
+            pkt = decode(frame, linktype, ts)
+            if not want or pkt.protocol == want:
+                yield pkt
+
+    def hint() -> str:
+        if not (want and seen):
+            return ""
+        return f" None of the {_plural(seen, 'packet')} in {capture.name} is {want}. Drop --proto to see them all."
+
+    packets = itertools.islice(matching(), count) if count else matching()
+    PacketTableSink(console=_out).emit(packets, empty_hint=hint)
 
 
 @app.command()
@@ -247,7 +310,9 @@ def monitor(
     plc: str = typer.Option(
         "", "--plc", help="Comma-separated PLC/RTU addresses (blank = every OT destination)."
     ),
-    live: bool = typer.Option(False, "--live", help="Watch an interface (Linux, root)."),
+    live: bool = typer.Option(
+        False, "--live", help="Watch an interface (root; on Windows/macOS also pyscan[live] and Npcap/libpcap)."
+    ),
     iface: str | None = typer.Option(None, "--iface", "-i", help="Interface, e.g. eth0."),
     tui: bool = typer.Option(False, "--tui", help="Open the OT command centre TUI."),
     min_severity: str = typer.Option(
@@ -278,7 +343,7 @@ def monitor(
 
     source = _open_live(iface) if live else _read_capture(_require_capture(capture))
     service = MonitorService(Detector(baseline=baseline), min_severity=floor)
-    console = AlertConsoleSink()
+    console = AlertConsoleSink(console=_out)
     timeline: list[tuple[str, str, str]] = []
     try:
         for alert in service.run(source):
@@ -289,7 +354,7 @@ def monitor(
             # report that threw its findings away.
             timeline.append(
                 (
-                    _clock(alert.ts),
+                    theme.clock(alert.ts),
                     alert.severity.value,
                     f"{alert.protocol} {alert.src} -> {alert.dst}: {alert.summary}",
                 )
@@ -302,7 +367,8 @@ def monitor(
         from pyscan.adapters.output.incident_report import write_report
 
         written = write_report(report, service.detector, timeline)
-        typer.echo(f"incident report written to {written}")
+        _out.print()
+        _done(f"Incident report written to {written}")
 
 
 @app.command()
@@ -317,8 +383,9 @@ def lab(
     """
     frames = build_frames()
     written = write_pcap(out, frames)
-    typer.echo(f"{written} packets written to {out}")
-    typer.echo(f"  replay it:  pyscan monitor {out} --hmi 10.10.30.10 --plc 10.10.30.21,10.10.40.7")
+    _done(f"{written} packets written to {out}")
+    _next_step("Watch the attack unfold", f"pyscan monitor {out} --hmi 10.10.30.10 --plc 10.10.30.21,10.10.40.7")
+    _next_step("Or open the command centre", f"pyscan monitor {out} --tui")
 
 
 @app.command(name="strategies")
@@ -338,21 +405,43 @@ def version() -> None:
 # small CLI helpers — argument plumbing only, no domain logic
 # ---------------------------------------------------------------------------
 def _fail(message: str) -> None:
-    typer.echo(f"error: {message}")
+    line = Text("Error: ", style=f"bold {theme.CRITICAL}")
+    line.append(message)
+    _err.print(line)
     raise typer.Exit(code=1)
 
 
-def _clock(ts: float) -> str:
-    """A capture timestamp as a UTC wall clock, for the evidence timeline."""
-    if not ts:
-        return "--:--:--"
-    return datetime.fromtimestamp(ts, tz=UTC).strftime("%H:%M:%S")
+def _done(message: str) -> None:
+    _out.print(Text(message))
+
+
+def _next_step(what: str, command: str) -> None:
+    line = Text(f"  {what}:  ", style=theme.MUTED)
+    line.append(command, style=theme.ACCENT)
+    _out.print(line)
+
+
+def _plural(n: int, noun: str) -> str:
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+def _working(message: str) -> Any:
+    """A transient progress line while a scan runs; cleared when it ends."""
+    return _out.status(Text(message, style=theme.MUTED), spinner="line", spinner_style=theme.ACCENT)
 
 
 def _require_capture(capture: Path | None) -> Path:
     if capture is None:
         raise typer.BadParameter("Provide a capture file, or use --live.")
     return capture
+
+
+def _open_capture(path: Path) -> Iterator[tuple[float, int, bytes]]:
+    """A streamed capture whose header has already been checked."""
+    try:
+        return open_capture(path)
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
 
 
 def _read_capture(path: Path) -> Iterator[tuple[float, int, bytes]]:

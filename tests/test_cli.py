@@ -228,7 +228,8 @@ def test_banner_falls_back_to_ascii_on_a_legacy_console():
 
     from rich.console import Console
 
-    from pyscan.cli.banner import render
+    from pyscan import __version__
+    from pyscan.cli.banner import TAGLINE, render
 
     buffer = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
     console = Console(file=buffer, width=80, force_terminal=False)
@@ -236,8 +237,8 @@ def test_banner_falls_back_to_ascii_on_a_legacy_console():
 
     buffer.seek(0)
     text = buffer.buffer.getvalue().decode("cp1252")
-    assert "pyscan" not in text.split("\n")[0]  # the ASCII wordmark, not a title
-    assert "v" in text and "scan - sweep - sniff - monitor" in text
+    assert "█" not in text and "|_|" in text  # the ASCII wordmark stood in
+    assert TAGLINE in text and f"Version {__version__}" in text
 
 
 def test_banner_uses_the_block_wordmark_when_utf8_is_available():

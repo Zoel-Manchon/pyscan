@@ -152,6 +152,8 @@ class ScanService:
         except (OSError, UnicodeError):
             return None
 
-        wanted = socket.AF_INET6 if prefer_ipv6 else socket.AF_INET
-        addresses = {family: str(sockaddr[0]) for family, _t, _p, _c, sockaddr in infos}
+        wanted: int = socket.AF_INET6 if prefer_ipv6 else socket.AF_INET
+        # Keyed by plain int: newer typeshed narrows getaddrinfo's family to a
+        # Literal of the two values, which a dict lookup by enum then rejects.
+        addresses: dict[int, str] = {int(family): str(sockaddr[0]) for family, _t, _p, _c, sockaddr in infos}
         return addresses.get(wanted) or next(iter(addresses.values()), None)

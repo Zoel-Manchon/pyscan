@@ -47,7 +47,10 @@ Issues = "https://github.com/Zoel-Manchon/pyscan/issues"
 
 [project.optional-dependencies]
 syn = ["scapy>=2.5"]
-tui = ["textual>=0.60"]
+# Live capture on Windows and macOS (Linux needs nothing extra). Windows also
+# needs Npcap, from npcap.com.
+live = ["scapy>=2.5"]
+tui = ["textual>=1.0"]
 lab = ["pymodbus>=3.5"]
 dev = [
     "pytest>=8.0",
@@ -57,7 +60,7 @@ dev = [
     "mypy>=1.11",
     "bandit>=1.7",
     "pip-audit>=2.7",
-    "textual>=0.60",
+    "textual>=1.0",
 ]
 
 [project.scripts]
@@ -88,14 +91,9 @@ exclude_lines = [
     "raise NotImplementedError",
     "if __name__ == .__main__.:",
 ]
-# Adapters that only exist to drive a terminal UI or a raw socket cannot be
-# covered without a TTY or root; they are kept thin precisely so that the
-# untested surface stays small and obvious.
-omit = [
-    "src/pyscan/adapters/output/sniff_tui.py",
-    "src/pyscan/adapters/output/monitor_tui.py",
-    "src/pyscan/adapters/capture/live_capture.py",
-]
+# Nothing is omitted. The two TUIs run headless under Textual's test pilot, and
+# live capture is tested against a stand-in for scapy; only the AF_PACKET
+# receive loop needs root, and it is a dozen lines.
 
 [tool.ruff]
 line-length = 120
