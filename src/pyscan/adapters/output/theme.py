@@ -350,6 +350,9 @@ Button:focus { text-style: bold; border: tall $primary; }
 Button.-primary { background: $primary; color: $background; border: tall $primary; }
 Button.-primary:hover { background: $primary 80%; }
 
+RadioSet { background: $surface; border: tall $surface; }
+RadioSet:focus { border: tall $primary; background-tint: $foreground 0%; }
+
 .status-strip { height: 1; padding: 0 1; background: $surface; color: $pyscan-steel; }
 .field-label { color: $pyscan-steel; height: 1; }
 """

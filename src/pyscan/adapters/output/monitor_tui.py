@@ -9,6 +9,13 @@ one tile per alarm priority, an alarm list below it, and grey everywhere else.
 Alarms are drawn by the same `theme.alert_block` the command line uses, so an
 alert looks identical in both places.
 
+Beside the alarm list sits the SIEM link's faceplate, the way an HMI shows a
+piece of equipment: its controls (destination, format, a test event) and its
+status (sent, failed, last sent) in one box. It stays grey while forwarding
+works and lights orange only when it does not. Unlike the baseline fields, a
+destination applies the moment it is entered: switching where alerts go
+changes nothing about how they are detected.
+
 It is an adapter and nothing more. Every alert it renders comes from
 `domain.ot_detect` via `MonitorService`; every frame comes from the same
 `read_pcap` / `live_capture` pair the sniffer uses. Replacing this UI would not
@@ -20,6 +27,7 @@ imported only when the TUI path runs.
 
 from __future__ import annotations
 
+import time
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
@@ -37,6 +45,8 @@ from textual.widgets import (
     Footer,
     Header,
     Input,
+    RadioButton,
+    RadioSet,
     RichLog,
     Static,
     TabbedContent,
@@ -44,8 +54,21 @@ from textual.widgets import (
 )
 from textual.worker import get_current_worker
 
-from pyscan.adapters.output import theme
+from pyscan.adapters.output import siem_console, theme
 from pyscan.adapters.output.incident_report import write_report
+from pyscan.adapters.output.siem import (
+    CheckResult,
+    Destination,
+    Format,
+    ForwarderStats,
+    Kind,
+    LinkState,
+    Outcome,
+    SiemError,
+    SiemForwarder,
+    parse_destination,
+    send_test,
+)
 from pyscan.application.monitor_service import MonitorService
 from pyscan.domain.ot_detect import Alert, Baseline, Detector, Severity
 
@@ -53,6 +76,7 @@ Frame = tuple[float, int, bytes]
 FrameSource = Iterator[Frame | None]
 
 _PRIORITIES = (Severity.CRITICAL, Severity.HIGH, Severity.MEDIUM, Severity.INFO)
+_KIND_LABELS = {"SIEM": "SIEM"}  # an acronym keeps its capitals in the timeline
 
 # ---------------------------------------------------------------------------
 # reference material, as data; drawn by the helpers below
@@ -254,6 +278,74 @@ def commands_reference() -> Group:
     )
 
 
+def _sentence(text: str) -> str:
+    text = text.strip()
+    if not text:
+        return text
+    text = text[0].upper() + text[1:]
+    return text if text.endswith(".") else text + "."
+
+
+def _test_line(result: CheckResult, tested_at: float) -> Text:
+    when = theme.clock(tested_at)
+    if result.outcome is Outcome.FAILED:
+        return Text(f"{theme.UNICODE.severity[Severity.HIGH]} Not delivered", style=siem_console.FAILING)
+    if result.outcome is Outcome.SENT:
+        return Text(f"Sent at {when}", style=theme.INK)
+    verb = "Written" if result.destination.kind is Kind.FILE else "Delivered"
+    return Text(f"{verb} at {when}", style=theme.INK)
+
+
+def siem_faceplate(
+    stats: ForwarderStats | None,
+    *,
+    error: str | None = None,
+    test: CheckResult | None = None,
+    tested_at: float = 0.0,
+    testing: bool = False,
+) -> Group:
+    """The SIEM link's status: grey words while it works, orange when it does not."""
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(style=theme.STEEL, no_wrap=True)
+    grid.add_column(style=theme.INK)
+    notes: list[Text] = []
+
+    if error is not None:
+        grid.add_row(
+            "State", Text(f"{theme.UNICODE.severity[Severity.HIGH]} Not forwarding", style=siem_console.FAILING)
+        )
+        notes.append(Text(_sentence(error), style=theme.INK))
+    elif stats is None:
+        grid.add_row("State", siem_console.state_text(None))
+        notes.append(
+            Text("Alerts stay on this console. Enter a destination to send them to the SIEM as well.",
+                 style=theme.STEEL)
+        )
+    else:
+        grid.add_row("State", siem_console.state_text(stats))
+        grid.add_row("Sent", str(stats.sent))
+        grid.add_row("Failed", siem_console.failed_text(stats.failed))
+        if stats.pending:
+            grid.add_row("Waiting", str(stats.pending))
+        grid.add_row("Last sent", Text(siem_console.wall_clock(stats.last_sent), style=theme.STEEL))
+        if stats.state is LinkState.FAILING and stats.last_error:
+            notes.append(Text(_sentence(stats.last_error), style=theme.INK))
+            notes.append(Text("Every alert is still here, and in the report (F8).", style=theme.STEEL))
+
+    if testing:
+        grid.add_row("Last test", Text("Sending...", style=theme.STEEL))
+    elif test is not None:
+        grid.add_row("Last test", _test_line(test, tested_at))
+        if test.outcome is Outcome.FAILED and test.error:
+            notes.append(Text(_sentence(test.error), style=theme.INK))
+        elif test.outcome is Outcome.SENT:
+            notes.append(Text("UDP cannot confirm delivery: look for pyscan-test in the SIEM.", style=theme.STEEL))
+
+    if notes:
+        return Group(grid, Text(), *notes)
+    return Group(grid)
+
+
 def _utc_now() -> str:
     return datetime.now(UTC).strftime("%H:%M:%S")
 
@@ -298,12 +390,28 @@ class MonitorApp(App[None]):
     .tile.-lit-info { background: $panel; color: $foreground; text-style: bold; }
     #engine { width: 2fr; height: 3; padding: 0 1; background: $surface; color: $pyscan-steel; }
 
+    #floor { height: 1fr; margin: 1 1 0 1; }
     #alarms {
-        height: 1fr; margin: 1 1 0 1; padding: 0 1;
+        width: 1fr; height: 1fr; padding: 0 1;
         background: $background; border: round $pyscan-line;
         border-title-color: $pyscan-steel; border-title-style: bold;
     }
     #alarms:focus { border: round $primary; }
+
+    /* The SIEM link's faceplate. Grey while it works; orange only when not. */
+    #siem {
+        width: 40; height: 1fr; margin-left: 1; padding: 0 1;
+        background: $background; border: round $pyscan-line;
+        border-title-color: $pyscan-steel; border-title-style: bold;
+        overflow-y: auto; scrollbar-size-vertical: 1;
+    }
+    #siem.-failing { border: round $pyscan-high; border-title-color: $pyscan-high; }
+    #siem-hint { height: 1; color: $pyscan-steel; }
+    #siem-controls { height: 3; }
+    #siem-format { width: 1fr; layout: horizontal; padding: 0 1; }
+    #siem-format > RadioButton { width: auto; margin-right: 1; }
+    #siem-test { margin-left: 1; min-width: 11; }
+    #siem-status { height: auto; margin-top: 1; }
 
     #tlrow { height: auto; padding: 1 1; }
     #note { width: 1fr; margin-right: 1; }
@@ -320,6 +428,8 @@ class MonitorApp(App[None]):
         capture: Path | None = None,
         iface: str | None = None,
         source: FrameSource | None = None,
+        forwarder: SiemForwarder | None = None,
+        siem_format: Format = Format.CEF,
     ) -> None:
         super().__init__()
         self._baseline = baseline
@@ -331,6 +441,16 @@ class MonitorApp(App[None]):
         self._timeline: list[tuple[str, str, str]] = []
         self._counts: Counter[Severity] = Counter()
         self._state = "Idle"
+        # The SIEM link: what is in effect, as opposed to what is being typed.
+        self._forwarder = forwarder
+        self._siem_applied = str(forwarder.destination) if forwarder else ""
+        self._siem_format = forwarder.format if forwarder else siem_format
+        self._siem_error: str | None = None
+        self._siem_test: CheckResult | None = None
+        self._siem_tested_at = 0.0
+        self._siem_testing = False
+        self._siem_seen: LinkState | None = None
+        self._siem_drawn: object = None
         theme.install_textual_theme(self)
 
     # -- layout -------------------------------------------------------------
@@ -368,9 +488,24 @@ class MonitorApp(App[None]):
                     for severity in _PRIORITIES:
                         yield Static(id=f"tile-{severity.value.lower()}", classes="tile")
                     yield Static(id="engine")
-                # The list on screen keeps the newest alarms; the timeline and
-                # the report keep every one.
-                yield RichLog(id="alarms", markup=False, highlight=False, wrap=True, max_lines=5000)
+                with Horizontal(id="floor"):
+                    # The list on screen keeps the newest alarms; the timeline
+                    # and the report keep every one.
+                    yield RichLog(id="alarms", markup=False, highlight=False, wrap=True, max_lines=5000)
+                    with Vertical(id="siem"):
+                        yield Static("Destination", classes="field-label")
+                        yield Input(
+                            value=self._siem_applied,
+                            id="siem-dest",
+                            placeholder="udp://host:514 or a file",
+                        )
+                        yield Static(id="siem-hint")
+                        with Horizontal(id="siem-controls"):
+                            with RadioSet(id="siem-format"):
+                                yield RadioButton("CEF", value=self._siem_format is Format.CEF, id="fmt-cef")
+                                yield RadioButton("JSON", value=self._siem_format is Format.JSON, id="fmt-json")
+                            yield Button("Send test", id="siem-test")
+                        yield Static(id="siem-status")
                 yield Static(id="hostile", classes="status-strip")
             with TabPane("Timeline", id="tab-timeline"):
                 with Horizontal(id="tlrow"):
@@ -392,11 +527,19 @@ class MonitorApp(App[None]):
 
     def on_mount(self) -> None:
         self.query_one("#alarms", RichLog).border_title = "Alarms"
+        self.query_one("#siem", Vertical).border_title = "SIEM forwarding"
         timeline = self.query_one("#timeline", DataTable)
         timeline.add_column("Time (UTC)", key="when")
         timeline.add_column("Kind", key="kind")
         timeline.add_column("Detail", key="detail")
         self._refresh_panel()
+
+        self._refresh_siem()
+        # The sender runs on its own thread; the faceplate reads its counters.
+        self.set_interval(0.5, self._refresh_siem)
+        if self._forwarder is not None:
+            where, label = self._forwarder.destination, self._siem_format.label
+            self.add_event("SIEM", f"Forwarding alerts to {where} as {label}")
 
         if self._pending_source is not None:
             self._start(self._pending_source, f"Watching {self._iface_label}")
@@ -414,6 +557,8 @@ class MonitorApp(App[None]):
 
     def show_alert(self, alert: Alert) -> None:
         self.query_one("#alarms", RichLog).write(theme.alert_block(alert, theme.clock(alert.ts)))
+        if self._forwarder is not None:
+            self._forwarder.submit(alert)  # queued; never waits on the SIEM
         self._counts[alert.severity] += 1
         self.add_event(
             alert.severity.value,
@@ -452,7 +597,7 @@ class MonitorApp(App[None]):
         try:
             kind_cell: Text = theme.severity_text(Severity(kind))
         except ValueError:
-            kind_cell = Text(kind.capitalize(), style=theme.INK)
+            kind_cell = Text(_KIND_LABELS.get(kind, kind.capitalize()), style=theme.INK)
         # A Text cell, not a str: DataTable would read "[" in a typed note or
         # in network-sourced detail as markup, and a stray "[/]" raises.
         self.query_one("#timeline", DataTable).add_row(
@@ -563,6 +708,113 @@ class MonitorApp(App[None]):
     def _on_export(self) -> None:
         self.action_export()
 
+    # -- SIEM forwarding ----------------------------------------------------
+    def _siem_choice(self) -> Format:
+        return Format.JSON if self.query_one("#fmt-json", RadioButton).value else Format.CEF
+
+    @on(Input.Submitted, "#siem-dest")
+    @on(RadioSet.Changed, "#siem-format")
+    def _on_siem_committed(self) -> None:
+        self._apply_siem()
+
+    @on(Input.Changed, "#siem-dest")
+    def _on_siem_edited(self) -> None:
+        typed = self.query_one("#siem-dest", Input).value.strip()
+        hint = "Press Enter to apply" if typed != self._siem_applied else ""
+        self.query_one("#siem-hint", Static).update(hint)
+
+    def _apply_siem(self) -> None:
+        """Point forwarding where the faceplate says. A no-op if nothing changed."""
+        text = self.query_one("#siem-dest", Input).value.strip()
+        fmt = self._siem_choice()
+        if text == self._siem_applied and fmt is self._siem_format:
+            return
+        if self._forwarder is not None:
+            self._forwarder.close(wait=False)  # what it still holds drains on its own thread
+            self._forwarder = None
+        self._siem_applied, self._siem_format = text, fmt
+        self._siem_error, self._siem_test, self._siem_seen = None, None, None
+        self.query_one("#siem-hint", Static).update("")
+        if not text:
+            self._log("SIEM forwarding off. Alerts stay on this console.")
+            self.add_event("SIEM", "Forwarding off")
+        else:
+            try:
+                self._forwarder = SiemForwarder.open(parse_destination(text), fmt)
+            except SiemError as exc:
+                self._siem_error = str(exc)
+                self._log(f"SIEM forwarding off: {exc}", style=theme.HIGH)
+            else:
+                where = self._forwarder.destination
+                self._log(f"Forwarding alerts to {where} as {fmt.label}.", style=theme.INK)
+                self.add_event("SIEM", f"Forwarding alerts to {where} as {fmt.label}")
+        self._refresh_siem()
+
+    def _refresh_siem(self) -> None:
+        stats = self._forwarder.stats() if self._forwarder is not None else None
+        state = stats.state if stats is not None else None
+        if stats is not None and state is not self._siem_seen:
+            # A change of state is worth a line in the alarm list and the
+            # timeline; a counter ticking over is not.
+            if state is LinkState.FAILING:
+                self._log(f"SIEM forwarding failing: {stats.last_error}.", style=theme.HIGH)
+                self.add_event("SIEM", f"Forwarding to {stats.destination} failing: {stats.last_error}")
+            elif state is LinkState.FORWARDING and self._siem_seen is LinkState.FAILING:
+                self._log(f"SIEM forwarding to {stats.destination} restored.", style=theme.INK)
+                self.add_event("SIEM", f"Forwarding to {stats.destination} restored")
+            self._siem_seen = state
+
+        drawn = (stats, self._siem_error, self._siem_test, self._siem_testing)
+        if drawn == self._siem_drawn:
+            return
+        self._siem_drawn = drawn
+        failing = self._siem_error is not None or state is LinkState.FAILING
+        self.query_one("#siem", Vertical).set_class(failing, "-failing")
+        self.query_one("#siem-status", Static).update(
+            siem_faceplate(
+                stats,
+                error=self._siem_error,
+                test=self._siem_test,
+                tested_at=self._siem_tested_at,
+                testing=self._siem_testing,
+            )
+        )
+
+    @on(Button.Pressed, "#siem-test")
+    def _on_siem_test(self) -> None:
+        self._apply_siem()
+        if self._forwarder is None:
+            if self._siem_error is None:
+                self._log("Enter a destination first: udp://host:514, tcp://host:601 or a file path.")
+                self.query_one("#siem-dest", Input).focus()
+            return
+        self._siem_testing = True
+        self._refresh_siem()
+        self._run_siem_test(self._forwarder.destination, self._forwarder.format)
+
+    @work(thread=True, group="siem", exclusive=True)
+    def _run_siem_test(self, destination: Destination, fmt: Format) -> None:
+        # Its own connection, so a test never sits in the alert queue.
+        result = send_test(destination, fmt)
+        self.call_from_thread(self._siem_tested, result)
+
+    def _siem_tested(self, result: CheckResult) -> None:
+        self._siem_testing = False
+        self._siem_test = result
+        self._siem_tested_at = time.time()
+        where = result.destination
+        detail = {
+            Outcome.DELIVERED: f"Test event delivered to {where}",
+            Outcome.SENT: f"Test event sent to {where}; UDP cannot confirm delivery",
+            Outcome.FAILED: f"Test event not delivered to {where}: {result.error}",
+        }[result.outcome]
+        self.add_event("SIEM", detail)
+        self._refresh_siem()
+
+    def on_unmount(self) -> None:
+        if self._forwarder is not None:
+            self._forwarder.close(timeout=1.0)  # a moment for queued alerts, then go
+
     def action_export(self) -> None:
         detector = self._service.detector if self._service else Detector()
         stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
@@ -576,5 +828,9 @@ def run_monitor_tui(
     capture: Path | None = None,
     iface: str | None = None,
     source: FrameSource | None = None,
+    forwarder: SiemForwarder | None = None,
+    siem_format: Format = Format.CEF,
 ) -> None:
-    MonitorApp(baseline, capture=capture, iface=iface, source=source).run()
+    MonitorApp(
+        baseline, capture=capture, iface=iface, source=source, forwarder=forwarder, siem_format=siem_format
+    ).run()

@@ -12,7 +12,7 @@
 [![CI](https://github.com/Zoel-Manchon/pyscan/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Zoel-Manchon/pyscan/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Zoel-Manchon/pyscan/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/Zoel-Manchon/pyscan/actions/workflows/codeql.yml)
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11_|_3.12_|_3.13-3776AB?style=flat-square&logo=python&logoColor=white)
-![coverage](https://img.shields.io/badge/coverage-91%25-3FB950?style=flat-square)
+![coverage](https://img.shields.io/badge/coverage-92%25-3FB950?style=flat-square)
 ![mypy strict](https://img.shields.io/badge/mypy-strict-2A6DB0?style=flat-square)
 ![OT Modbus - IEC-104 - S7comm](https://img.shields.io/badge/OT-Modbus_--_IEC--104_--_S7comm-E8B339?style=flat-square)
 ![license MIT](https://img.shields.io/badge/license-MIT-2A3340?style=flat-square)
@@ -36,7 +36,7 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 | **The one idea** | The engine never changes. A new scan technique is a new file and one `@register` line. A new output format is one interface. A whole second product — the IDS — is a new rule module over decoders that already existed. |
 | **Where the line is** | Probing (I/O) is kept apart from identifying (pure logic). The domain knows nothing about sockets, files, the terminal or Typer, so every rule and every codec is testable in memory. |
 | **Built with** | Python 3.11+ · asyncio · Typer · rich · Textual. scapy is optional: the raw SYN scan, and live capture on Windows and macOS. |
-| **Quality** | **301 tests**, **91% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
+| **Quality** | **371 tests**, **92% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
 | **OT posture** | Read-only, and meant for simulators. On live ICS gear the scan can *be* the incident. |
 | **Try it** | `pip install -e ".[dev,tui]"` then `pyscan lab capture.pcap && pyscan monitor capture.pcap --hmi 10.10.30.10` |
 
@@ -88,6 +88,13 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
   S7comm traffic against a baseline of who is allowed to drive the process, and
   raises severity-rated alerts mapped to MITRE ATT&CK for ICS, each with the
   action a responder should actually take.
+- **SIEM forwarding** — pyscan is not a SIEM; it feeds the one a SOC already
+  runs (Splunk, Sentinel, Elastic, QRadar, Wazuh). `--siem` streams every alert
+  as CEF, or as JSON with ECS field names, over syslog (UDP or TCP) or into a
+  file a log shipper tails. A slow or dead SIEM costs a counter, never
+  detection. `pyscan siem test` sends one sample event first and shows the
+  exact line, and the command centre gives the link its own faceplate.
+  [Samples below](#forwarding-alerts-to-a-siem).
 - **Two TUIs** — a live scrolling packet view, and an OT command centre laid
   out like the HMI it watches: an annunciator that lights one tile per alarm
   priority, an evidence timeline, and a one-keystroke (F8) Markdown incident
@@ -104,7 +111,7 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 
 ```bash
 pip install -e ".[dev,tui]"     # or: make dev
-pytest -q                        # 301 passing, 91% covered
+pytest -q                        # 371 passing, 92% covered
 ```
 
 ### The offline demo — no network, no privileges, sixty seconds
@@ -187,6 +194,42 @@ sudo pyscan sniff --live --iface eth0 --tui        # live capture (root / Admini
 pyscan monitor capture.pcapng --hmi 10.10.30.10 --report incident.md
 sudo pyscan monitor --live --iface eth0 --tui      # the command centre, live
 ```
+
+#### Forwarding alerts to a SIEM
+
+```bash
+pyscan siem test udp://10.10.50.5:514              # one sample event: the exact line, and whether it got there
+pyscan monitor capture.pcapng --hmi 10.10.30.10 --siem udp://10.10.50.5:514
+pyscan monitor capture.pcapng --hmi 10.10.30.10 --siem tcp://10.10.50.5:601 --siem-format json
+pyscan monitor capture.pcapng --hmi 10.10.30.10 --siem-file alerts.jsonl   # for Filebeat or a Splunk forwarder
+```
+
+Every alert the console shows is also sent. Over UDP or TCP each one is an
+RFC 5424 syslog message, and TCP puts one event per line. A file gets the bare
+event, one per line. The format is CEF unless you ask for JSON or the file ends
+in `.json` or `.jsonl`. The run ends with what went where: sent and failed per
+destination, and what to check if some did not arrive. In `--tui`, the SIEM
+faceplate beside the alarm list takes a destination, sends a test event and
+counts live; it stays grey while forwarding works and turns orange when it
+does not.
+
+A Modbus write from the lab capture, as CEF over syslog:
+
+```text
+<34>1 2023-11-14T22:13:30.512Z ot-sensor-01 pyscan 4242 alert - CEF:0|pyscan|pyscan|0.1.0|Modbus-T0855-T0836|WRITE to the process - FC6 Write Single Register|10|rt=1700000010500 src=10.10.30.142 dst=10.10.30.21 app=Modbus msg=WRITE to the process - FC6 Write Single Register cs1Label=ATT&CK technique cs1=T0855,T0836 cs2Label=ATT&CK tactic cs2=Impair Process Control cs3Label=Recommended action cs3=Confirm the source is not the HMI, then isolate it. Do NOT reboot the PLC; coordinate any restoration with operations.
+```
+
+The same alert as JSON with ECS field names:
+
+```json
+{"@timestamp":"2023-11-14T22:13:30.500Z","message":"WRITE to the process - FC6 Write Single Register","event":{"kind":"alert","category":["intrusion_detection","network"],"type":["info"],"severity":10,"dataset":"pyscan.alert"},"rule":{"id":"Modbus-T0855-T0836"},"source":{"ip":"10.10.30.142"},"destination":{"ip":"10.10.30.21"},"network":{"protocol":"modbus"},"threat":{"framework":"MITRE ATT&CK for ICS","technique":{"id":["T0855","T0836"],"name":["Unauthorized Command Message","Modify Parameter"]},"tactic":{"name":["Impair Process Control"]}},"observer":{"vendor":"pyscan","product":"pyscan","version":"0.1.0","type":"ids"},"pyscan":{"severity":"CRITICAL","recommended_action":"Confirm the source is not the HMI, then isolate it. Do NOT reboot the PLC; coordinate any restoration with operations."}}
+```
+
+Severity is the same number in both: CRITICAL 10, HIGH 8, MEDIUM 5, INFO 1.
+The signature (`Modbus-T0855-T0836`) is protocol plus techniques, so a
+correlation rule can key on it. Text that came from a device is made inert and
+then escaped for CEF, so a hostile PLC can neither forge a field nor split one
+event into two.
 
 > **Only use this on hosts you own or are authorised to test.**
 > `scanme.nmap.org` exists precisely for practice.
@@ -521,7 +564,8 @@ it is wired in, and which tests prove it.
 | Detection rule | `Packet -> list[Alert]`, raised through `Detector._alert` so the counters stay right | a method on `Detector` in `domain/ot_detect.py` | its protocol's branch in `Detector.feed` | `test_ot_detect.py` |
 | ATT&CK technique | `"T0000 Name"` in `Alert.technique`; several are joined with ` / ` | its tactic in `TECHNIQUE_TACTIC`, `domain/attack_ics.py` | none: the report places it on the kill chain | `test_incident_report.py` |
 | Containment step | technique ids mapped to one checklist line | `_EXTRA_ACTIONS` in `adapters/output/incident_report.py` | none | `test_incident_report.py` |
-| Alert consumer (syslog, webhook, ticketing) | iterate `MonitorService.run(source, cancelled)`, which yields `Alert` | `adapters/output/` | the `monitor` command in `cli/main.py` | `test_ot_codecs.py` |
+| Alert consumer (webhook, ticketing) | iterate `MonitorService.run(source, cancelled)`, which yields `Alert` | `adapters/output/` | the `monitor` command in `cli/main.py` | `test_ot_codecs.py` |
+| SIEM format or transport (LEEF, syslog over TLS, an HTTP collector) | a formatter `Alert -> str` beside `to_cef` and `to_json`, or a `Transport` whose `send(line)` raises `OSError` on failure | `adapters/output/siem.py` | a `Format` member, or a scheme in `parse_destination` and `open_transport`. `SiemForwarder` then queues, counts and keeps the SIEM from ever stalling detection | `test_siem.py` |
 
 **Capture**
 
@@ -653,8 +697,8 @@ Every push and pull request runs the full set:
 | --- | --- | --- |
 | Lint | ruff (`E,F,I,UP,B,SIM,C4`) | style, bug patterns, modern idiom |
 | Types | **mypy `--strict`** | the whole `src/` tree, no escapes |
-| Tests | pytest | **301 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13 |
-| Coverage | pytest-cov | **91%**, gated — the build fails below 85% |
+| Tests | pytest | **371 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13 |
+| Coverage | pytest-cov | **92%**, gated — the build fails below 85% |
 | Static analysis | bandit | insecure API use |
 | Semantic analysis | CodeQL | injection and taint flow, weekly as well as per-push |
 | Dependencies | pip-audit | known CVEs |

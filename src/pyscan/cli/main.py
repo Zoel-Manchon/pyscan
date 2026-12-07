@@ -21,13 +21,24 @@ from rich.text import Text
 from pyscan.adapters.capture.pcap_reader import open_capture, read_pcap
 from pyscan.adapters.capture.pcap_writer import write_pcap
 from pyscan.adapters.discovery.tcp_ping import TcpPingDiscovery
-from pyscan.adapters.output import theme
+from pyscan.adapters.output import siem_console, theme
 from pyscan.adapters.output.alert_console import AlertConsoleSink
 from pyscan.adapters.output.csv_sink import CsvSink
 from pyscan.adapters.output.json_sink import JsonSink
 from pyscan.adapters.output.network_json import NetworkJsonSink
 from pyscan.adapters.output.network_table import NetworkTableSink
 from pyscan.adapters.output.packet_table import PacketTableSink
+from pyscan.adapters.output.siem import (
+    Destination,
+    Format,
+    Kind,
+    Outcome,
+    SiemError,
+    SiemForwarder,
+    default_format,
+    parse_destination,
+    send_test,
+)
 from pyscan.adapters.output.table import TableSink
 from pyscan.adapters.strategies import available, get_strategy
 from pyscan.application.monitor_service import MonitorService
@@ -321,12 +332,34 @@ def monitor(
     report: Path | None = typer.Option(
         None, "--report", help="Write a Markdown incident report here when the run ends."
     ),
+    siem: str | None = typer.Option(
+        None,
+        "--siem",
+        metavar="URL",
+        rich_help_panel="SIEM forwarding",
+        help="Forward each alert as syslog to udp://host:514 or tcp://host:601.",
+    ),
+    siem_file: Path | None = typer.Option(
+        None,
+        "--siem-file",
+        metavar="PATH",
+        rich_help_panel="SIEM forwarding",
+        help="Append each alert to this file, one per line, for a log shipper to collect.",
+    ),
+    siem_format: Format | None = typer.Option(
+        None,
+        "--siem-format",
+        case_sensitive=False,
+        rich_help_panel="SIEM forwarding",
+        help="cef or json. Default: json for a .json or .jsonl file, cef otherwise.",
+    ),
 ) -> None:
     """Watch OT traffic for unauthorised writes and control commands.
 
     Reads Modbus/TCP, IEC 60870-5-104 and S7comm with the same pure codecs the
     scanner uses, and rates every finding against a baseline of who is allowed
-    to drive the process.
+    to drive the process. With --siem or --siem-file, every alert shown is also
+    sent to the SIEM, as CEF or as JSON with ECS field names.
     """
     try:
         floor = Severity(min_severity.upper())
@@ -334,20 +367,37 @@ def monitor(
         raise typer.BadParameter(
             f"--min-severity must be one of: {', '.join(s.value for s in Severity)}"
         ) from exc
+    if tui and siem is not None and siem_file is not None:
+        raise typer.BadParameter(
+            "The command centre forwards to one destination: give --siem or --siem-file, not both."
+        )
 
     baseline = Baseline.of(hmi, plc)
 
     if tui:
-        _run_monitor_tui(baseline, capture, iface, _open_live(iface) if live else None)
+        live_source = _open_live(iface) if live else None
+        forwarders = _open_forwarders(siem, siem_file, siem_format)
+        _run_monitor_tui(
+            baseline,
+            capture,
+            iface,
+            live_source,
+            forwarder=forwarders[0] if forwarders else None,
+            siem_format=siem_format or Format.CEF,
+        )
         return
 
     source = _open_live(iface) if live else _read_capture(_require_capture(capture))
+    forwarders = _open_forwarders(siem, siem_file, siem_format)
     service = MonitorService(Detector(baseline=baseline), min_severity=floor)
     console = AlertConsoleSink(console=_out)
     timeline: list[tuple[str, str, str]] = []
     try:
         for alert in service.run(source):
             console.emit(alert)
+            # Queued, not sent here: a slow SIEM never slows detection.
+            for forwarder in forwarders:
+                forwarder.submit(alert)
             # Every alert is an evidence-timeline entry. The TUI collects the
             # analyst's own notes alongside these; on the command line the
             # alerts are all there is, so a report without them would be a
@@ -361,7 +411,12 @@ def monitor(
             )
     except KeyboardInterrupt:
         typer.echo("")
+    finally:
+        # Give queued alerts a moment to go out, then count what did not.
+        forwarded = [forwarder.close() for forwarder in forwarders]
     console.summary(service.detector)
+    if forwarded:
+        siem_console.forwarding_summary(_out, forwarded, theme.glyphs_for(_out))
 
     if report is not None:
         from pyscan.adapters.output.incident_report import write_report
@@ -386,6 +441,41 @@ def lab(
     _done(f"{written} packets written to {out}")
     _next_step("Watch the attack unfold", f"pyscan monitor {out} --hmi 10.10.30.10 --plc 10.10.30.21,10.10.40.7")
     _next_step("Or open the command centre", f"pyscan monitor {out} --tui")
+
+
+siem_app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    help="Check the path from pyscan to a SIEM before an exercise relies on it.",
+)
+app.add_typer(siem_app, name="siem")
+
+
+@siem_app.command("test")
+def siem_test(
+    destination: str = typer.Argument(
+        ..., metavar="DESTINATION", help="udp://host:514, tcp://host:601, or a file path."
+    ),
+    fmt: Format | None = typer.Option(
+        None,
+        "--format",
+        "-f",
+        case_sensitive=False,
+        help="cef or json. Default: json for a .json or .jsonl file, cef otherwise.",
+    ),
+) -> None:
+    """Send one sample event to a SIEM and show exactly what was sent.
+
+    It checks the address, the port and the format before a real alert needs
+    them. The event is INFO priority, comes from a documentation address
+    (192.0.2.10) and carries the signature pyscan-test, so it is easy to find
+    and impossible to mistake for the plant. Exits 1 if it was not delivered.
+    """
+    target = _destination(destination, allow_file=True, option="DESTINATION")
+    result = send_test(target, fmt or default_format(target))
+    siem_console.check_report(_out, result, theme.glyphs_for(_out))
+    if result.outcome is Outcome.FAILED:
+        raise typer.Exit(code=1)
 
 
 @app.command(name="strategies")
@@ -471,18 +561,50 @@ def _run_sniff_tui(source: FrameSource, title_text: str) -> None:
     run_sniff_tui(source, title_text)
 
 
+def _destination(text: str, *, allow_file: bool, option: str) -> Destination:
+    try:
+        return parse_destination(text, allow_file=allow_file)
+    except SiemError as exc:
+        raise typer.BadParameter(str(exc), param_hint=option) from exc
+
+
+def _open_forwarders(url: str | None, path: Path | None, fmt: Format | None) -> list[SiemForwarder]:
+    """One forwarder per destination given, each opened now so a bad one fails early."""
+    targets: list[tuple[Destination, str]] = []
+    if url is not None:
+        targets.append((_destination(url, allow_file=False, option="--siem"), "--siem"))
+    if path is not None:
+        targets.append((Destination(Kind.FILE, path=path), "--siem-file"))
+    forwarders: list[SiemForwarder] = []
+    for target, option in targets:
+        try:
+            forwarders.append(SiemForwarder.open(target, fmt or default_format(target)))
+        except SiemError as exc:
+            for opened in forwarders:
+                opened.close(timeout=0)
+            raise typer.BadParameter(str(exc), param_hint=option) from exc
+    return forwarders
+
+
 def _run_monitor_tui(
     baseline: Baseline,
     capture: Path | None,
     iface: str | None,
     source: FrameSource | None,
+    *,
+    forwarder: SiemForwarder | None = None,
+    siem_format: Format = Format.CEF,
 ) -> None:
     try:
         from pyscan.adapters.output.monitor_tui import run_monitor_tui
     except ImportError:
+        if forwarder is not None:
+            forwarder.close(timeout=0)
         _fail("the TUI needs textual. Install:  pip install 'pyscan[tui]'")
         return
-    run_monitor_tui(baseline, capture=capture, iface=iface, source=source)
+    run_monitor_tui(
+        baseline, capture=capture, iface=iface, source=source, forwarder=forwarder, siem_format=siem_format
+    )
 
 
 def main() -> None:
