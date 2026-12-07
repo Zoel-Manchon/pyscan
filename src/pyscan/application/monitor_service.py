@@ -7,23 +7,45 @@ an interface are literally the same code path, and the one that runs during an
 exercise is the one that was exercised against a file.
 
 The decode step is `domain.packet`, the rules are `domain.ot_detect`; both are
-pure. This layer only sequences them and keeps the running counters.
+pure. Beside the rules run, when given, the passive inventory
+(`domain.inventory`) and a learned baseline's watcher
+(`domain.learned_baseline`), on the very same packets. This layer only
+sequences them and keeps the running counters.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator
 
+from pyscan.domain.inventory import Inventory, as_alert
+from pyscan.domain.learned_baseline import Watcher
 from pyscan.domain.ot_detect import Alert, Detector, Severity, at_least
-from pyscan.domain.packet import decode
+from pyscan.domain.packet import decode, link_addresses
 
 Frame = tuple[float, int, bytes]
 
 
 class MonitorService:
-    def __init__(self, detector: Detector, min_severity: Severity = Severity.MEDIUM) -> None:
+    def __init__(
+        self,
+        detector: Detector,
+        min_severity: Severity = Severity.MEDIUM,
+        *,
+        inventory: Inventory | None = None,
+        watcher: Watcher | None = None,
+    ) -> None:
         self._detector = detector
         self._min_severity = min_severity
+        self._inventory = inventory
+        self._watcher = watcher
+
+    @property
+    def inventory(self) -> Inventory | None:
+        return self._inventory
+
+    @property
+    def watcher(self) -> Watcher | None:
+        return self._watcher
 
     @property
     def detector(self) -> Detector:
@@ -50,6 +72,16 @@ class MonitorService:
                 continue
             ts, linktype, raw = frame
             packet = decode(raw, linktype, ts)
-            for alert in self._detector.feed(packet):
+            alerts = self._detector.feed(packet)
+            extra: list[Alert] = []
+            if self._watcher is not None:
+                extra += self._watcher.feed(packet)
+            if self._inventory is not None:
+                learned = self._watcher is not None
+                changes = self._inventory.observe(packet, link_addresses(raw, linktype))
+                extra += [as_alert(change, learned=learned) for change in changes]
+            for alert in extra:
+                self._detector.record(alert)
+            for alert in (*alerts, *extra):
                 if at_least(alert.severity, self._min_severity):
                     yield alert
