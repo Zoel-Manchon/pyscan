@@ -51,8 +51,9 @@ export function severityBadge(severity, state = "new") {
   );
 }
 
-export function severityText(severity) {
-  return h("span", { class: `sevtext ${severity}` }, `${SHAPE[severity] ?? ""} ${WORD[severity] ?? severity}`);
+// The shape and the colour, with the word or (in a column the word heads) a figure.
+export function severityText(severity, text = WORD[severity] ?? severity) {
+  return h("span", { class: `sevtext ${severity}` }, `${SHAPE[severity] ?? ""} ${text}`);
 }
 
 // -- figures and times ---------------------------------------------------------

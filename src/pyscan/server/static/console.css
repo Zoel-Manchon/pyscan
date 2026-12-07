@@ -61,6 +61,9 @@ body {
 
 button, input, select, textarea { font: inherit; color: inherit; }
 
+/* `hidden` must win over every display rule below. */
+[hidden] { display: none !important; }
+
 :focus-visible {
   outline: 2px solid var(--signal);
   outline-offset: 2px;
@@ -224,7 +227,8 @@ main { overflow: auto; padding: 20px var(--gap) 28px; outline: none; }
 .grid-main-side { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: var(--gap); align-items: start; }
 .stack { display: grid; gap: var(--gap); align-content: start; }
 .row { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
-.spacer { flex: 1; }
+.spacer { flex: 1; min-width: 0; }
+.spacer > input, .spacer > select { width: 100%; }
 .row.center { justify-content: center; margin-top: 12px; }
 .spaced { margin-top: var(--gap); }
 
@@ -318,18 +322,20 @@ tr.clickable { cursor: pointer; }
 .alarms { display: flex; flex-direction: column; }
 .alarm {
   display: grid;
-  grid-template-columns: 28px 104px minmax(0, 1fr) auto;
+  grid-template-columns: 92px 64px minmax(0, 1fr) auto;
   gap: 4px 12px;
+  align-items: start;
   padding: 10px 10px;
   border-bottom: 1px solid #30363B;
 }
 .alarm:hover { background: rgba(106, 166, 222, 0.05); }
-.alarm-when { color: var(--steel); }
-.alarm-route { font-weight: 600; }
-.alarm-route .arrow { color: var(--steel); font-weight: 400; padding: 0 4px; }
+.alarm > .sev { justify-self: start; }
+.alarm-when { color: var(--steel); font-variant-numeric: tabular-nums; padding-top: 2px; }
+.alarm-route { font-weight: 600; margin-right: 10px; }
+.alarm-route .arrow { color: var(--steel); font-weight: 400; }
 .alarm-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .alarm-summary { overflow-wrap: anywhere; }
-.alarm-more { color: var(--steel); font-size: var(--t-small); }
+.alarm-more { color: var(--steel); font-size: var(--t-small); overflow-wrap: anywhere; }
 .alarm-more b { color: var(--ink); font-weight: 400; }
 .alarm-actions { display: flex; gap: 6px; align-items: start; }
 .alarm-notes { grid-column: 3 / span 2; display: grid; gap: 6px; margin-top: 6px; }
