@@ -469,8 +469,10 @@ class Engine:
         moved = self.store.set_alert_state(alert_ids, state, actor)
         if moved:
             verb = "Acknowledged" if state is AlertState.ACKNOWLEDGED else "Closed"
-            what = f"alarm {moved[0]}" if len(moved) == 1 else f"{len(moved)} alarms"
-            self.store.add_timeline("Alarm", f"{verb} {what}", actor)
+            # One entry per run, on that run's timeline, so its report says who acknowledged what, and when.
+            for run_id, ids in self.store.alert_runs(moved).items():
+                what = f"alarm {ids[0]}" if len(ids) == 1 else f"{len(ids)} alarms"
+                self.store.add_timeline("Alarm", f"{verb} {what}", actor, run_id)
             self.store.audit(actor, f"alert.{state.value}", ",".join(map(str, moved[:50])), count=len(moved))
             self.bus.publish("alerts.state", {"ids": moved, "state": state.value})
         return moved
@@ -482,7 +484,8 @@ class Engine:
         note = self.store.add_alert_note(alert_id, actor, text.strip())
         if note is None:
             raise NotFound(f"There is no alert {alert_id}.")
-        self.store.add_timeline("Note", f"Alarm {alert_id}: {text.strip()}", actor)
+        run_id = next(iter(self.store.alert_runs([alert_id])), None)
+        self.store.add_timeline("Note", f"Alarm {alert_id}: {text.strip()}", actor, run_id)
         self.bus.publish("alerts.note", {"id": alert_id})
         note["text"] = safe_text(note["text"])
         return note
@@ -758,6 +761,14 @@ class Engine:
         return rows
 
     # -- the lab ------------------------------------------------------------
+    LAB_HMI = ot_traffic.HMI
+    LAB_PLCS = f"{ot_traffic.PLC},{ot_traffic.RTU}"
+
+    def lab(self) -> dict[str, Any]:
+        """The lab's baseline, and its newest capture still on file, if any."""
+        latest = next((c for c in self.captures.list() if c["origin"] == "lab" and c["available"]), None)
+        return {"capture": latest, "hmi": self.LAB_HMI, "plcs": self.LAB_PLCS}
+
     def make_lab_capture(self, actor: Actor) -> LabCapture:
         """Write the practice capture with an OT attack in it, and add it to the captures."""
         stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -769,7 +780,7 @@ class Engine:
             raise EngineError(str(exc)) from exc
         row["packets"] = written
         self.store.add_timeline("Lab", f"Generated the lab capture ({written} packets)", actor)
-        return LabCapture(row, ot_traffic.HMI, f"{ot_traffic.PLC},{ot_traffic.RTU}")
+        return LabCapture(row, self.LAB_HMI, self.LAB_PLCS)
 
     # -- reports ------------------------------------------------------------
     def write_report(self, run_id: int, actor: Actor) -> Row:

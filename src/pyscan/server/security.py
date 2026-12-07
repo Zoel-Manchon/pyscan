@@ -237,7 +237,9 @@ class Headers:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        api = str(scope.get("path", "")).startswith("/api/")
+        path = str(scope.get("path", ""))
+        api = path.startswith("/api/")
+        static = path.startswith("/static/")
 
         async def with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
@@ -246,6 +248,10 @@ class Headers:
                 extra = [*SECURITY_HEADERS, (b"content-security-policy", self._csp)]
                 if api:
                     extra.append((b"cache-control", b"no-store"))
+                elif static:
+                    # Revalidate every time (the ETag makes that cheap), so an upgraded
+                    # pyscan never runs a page that mixes old and new modules.
+                    extra.append((b"cache-control", b"no-cache"))
                 headers += [(name, value) for name, value in extra if name not in present]
                 message["headers"] = headers
             await send(message)

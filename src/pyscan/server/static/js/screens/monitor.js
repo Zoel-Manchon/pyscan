@@ -93,7 +93,7 @@ export default {
 
     const hostile = h("div");
     const noteText = h("input", { placeholder: "What did you see or do? Enter adds it", "aria-label": "Timeline note", maxlength: "4000" });
-    const noteButton = h("button", { type: "button", class: "small" }, "Add note");
+    const noteButton = h("button", { type: "button", class: "small" }, "Add to timeline");
     const timeline = h("ol", { class: "timeline", "aria-label": "Timeline" });
 
     root.append(h("div", { class: "grid-main-side spaced" },

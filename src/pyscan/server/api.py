@@ -432,6 +432,10 @@ def build_app(engine: Engine, auth: TokenAuthenticator) -> FastAPI:
         return await run_in_threadpool(engine.siem.test, body.url, fmt, actor)
 
     # -- lab and reports ----------------------------------------------------
+    @app.get("/api/v1/lab")
+    async def lab_state(_actor: Viewer) -> dict[str, Any]:
+        return engine.lab()
+
     @app.post("/api/v1/lab", status_code=201)
     async def lab(actor: Operator) -> dict[str, Any]:
         made = await run_in_threadpool(engine.make_lab_capture, actor)

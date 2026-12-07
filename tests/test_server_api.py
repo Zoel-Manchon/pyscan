@@ -142,7 +142,9 @@ def test_the_page_needs_a_signed_in_session(engine: Engine) -> None:
         page = browser.get("/")
         assert page.status_code == 200
         assert f'content="{engine.config.token}"' in page.text
-        assert browser.get("/static/app.js").status_code == 200
+        script = browser.get("/static/app.js")
+        assert script.status_code == 200
+        assert script.headers["cache-control"] == "no-cache"  # an upgrade never mixes old and new modules
         # The session cookie opens the page, never the API: that needs the token itself.
         assert browser.get("/api/v1/status").status_code == 401
 
@@ -260,6 +262,15 @@ def test_a_sweep_too_large_is_refused(client: TestClient) -> None:
 # ---------------------------------------------------------------------------
 # the monitor, alarms and the live stream
 # ---------------------------------------------------------------------------
+def test_the_lab_names_its_baseline_and_its_newest_capture(client: TestClient) -> None:
+    before = client.get("/api/v1/lab").json()
+    assert before["capture"] is None and before["hmi"] and before["plcs"]
+    made = lab_capture(client)
+    after = client.get("/api/v1/lab").json()
+    assert after["capture"]["id"] == made["capture"]["id"]
+    assert (after["hmi"], after["plcs"]) == (made["hmi"], made["plcs"])
+
+
 def test_the_live_stream_carries_the_lab_attack(client: TestClient, engine: Engine) -> None:
     protocols = [SUBPROTOCOL, f"bearer.{engine.config.token}"]
     with client.websocket_connect(EVENTS, subprotocols=protocols) as socket:
@@ -354,12 +365,18 @@ def test_the_baseline_is_kept(client: TestClient) -> None:
 def test_a_report_is_written_kept_and_downloaded(client: TestClient) -> None:
     run = wait_for_run(client, replay_lab(client)["id"])
     client.post("/api/v1/timeline", json={"text": "Isolated the laptop", "run_id": run["id"]})
+    # What the operator did to the run's alarms belongs in its report too.
+    first = client.get("/api/v1/alerts", params={"run_id": run["id"]}).json()[-1]["id"]
+    client.post(f"/api/v1/alerts/{first}/notes", json={"text": "Engineer called"})
+    client.post("/api/v1/alerts/acknowledge-all", json={})
     written = client.post("/api/v1/reports", json={"run_id": run["id"]})
     assert written.status_code == 201
     report = written.json()
     assert report["title"].startswith("INC-")
     assert ot_traffic.ATTACKER in report["body"] and "Isolated the laptop" in report["body"]
     assert "T0855" in report["body"]
+    assert f"Alarm {first}: Engineer called" in report["body"]
+    assert f"Acknowledged {run['summary']['alerts']} alarms" in report["body"]
 
     listed = client.get("/api/v1/reports").json()
     assert listed[0]["id"] == report["id"] and listed[0]["size"] == len(report["body"])

@@ -389,6 +389,19 @@ input.port { width: 9ch; }
 .hex-line { display: grid; grid-template-columns: 5ch 48ch 16ch; gap: 2ch; font-family: var(--mono); font-size: 12px; white-space: pre; }
 .hex-line .off { color: var(--steel); }
 
+/* SIEM: per-row actions, a row's error under it, the exact line a test sent. */
+td.row-actions { display: flex; gap: 6px; justify-content: flex-end; white-space: nowrap; }
+tr.detail-row td { padding-top: 0; font-size: var(--t-small); }
+pre.line-sent {
+  margin: 4px 0 0; padding: 10px 12px; background: var(--ground); border: 1px solid #30363B;
+  font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+/* The lab: each step's text above its button. */
+.lab ol.steps { max-width: 96ch; }
+.lab ol.steps > li { padding-bottom: 6px; }
+.lab-made:empty { display: none; }
+
 /* A rendered report. */
 .report { max-width: 86ch; line-height: 1.55; }
 .report h1 { font-size: var(--t-h1); margin: 0 0 8px; }
@@ -399,6 +412,10 @@ input.port { width: 9ch; }
 .report code { font-family: var(--mono); font-size: 12.5px; background: var(--ground); padding: 0 4px; }
 .report table { width: auto; margin: 6px 0 12px; }
 .report hr { border: 0; border-top: 1px solid var(--line); margin: 18px 0; }
+.report h3 { font-size: var(--t-h3); margin: 16px 0 6px; }
+.report em { color: var(--steel); }
+.report li.task { list-style: none; margin-left: -20px; display: flex; gap: 8px; }
+.report li.task .box { color: var(--steel); }
 
 /* A numbered how-to: the lab's steps are a real sequence. */
 ol.steps { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 12px; }

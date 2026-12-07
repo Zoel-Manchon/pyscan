@@ -446,6 +446,16 @@ class Store:
                 moved.append(alert_id)
         return moved
 
+    def alert_runs(self, alert_ids: Sequence[int]) -> dict[int | None, list[int]]:
+        """The alerts grouped by the run that raised them; None for alerts raised outside one."""
+        out: dict[int | None, list[int]] = {}
+        with self._lock:
+            for alert_id in alert_ids:
+                row = self._db.execute("SELECT run_id FROM alerts WHERE id = ?", (alert_id,)).fetchone()
+                if row is not None:
+                    out.setdefault(row[0], []).append(alert_id)
+        return out
+
     def open_alert_ids(self, severity: str | None = None, limit: int = 10_000) -> list[int]:
         rows = self._all(
             "SELECT id FROM alerts WHERE state = ? AND (? IS NULL OR severity = ?) ORDER BY id LIMIT ?",
