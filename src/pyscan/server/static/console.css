@@ -356,6 +356,29 @@ tr.clickable { cursor: pointer; }
 .meter { height: 6px; background: var(--raised); border-radius: var(--radius); overflow: hidden; }
 .meter > div { height: 100%; background: var(--signal); width: 0; transition: width 0.3s linear; }
 
+/* Captures: a scrolling list, a pager, the packet's fields beside its bytes. */
+input.count-input { width: 12ch; }
+
+/* A short list to pick one from: the captures on file, the reports written. */
+.pick-list { list-style: none; margin: 0; padding: 0; display: grid; max-height: 260px; overflow: auto; }
+.pick-list button {
+  display: grid; gap: 2px; width: 100%; min-height: 0; padding: 7px 8px;
+  justify-content: stretch; text-align: left; white-space: normal;
+  background: transparent; border: 0; border-left: 3px solid transparent; border-radius: 0; font-weight: 400;
+}
+.pick-list button:hover:not(:disabled) { background: var(--raised); }
+.pick-list button[aria-current="true"] { background: var(--raised); border-left-color: var(--signal); }
+.pick-name { font-weight: 600; overflow-wrap: anywhere; }
+.pick-meta { color: var(--steel); font-size: var(--t-small); }
+.table-wrap.scroll-tall { max-height: min(380px, 42vh); border-bottom: 1px solid var(--line); }
+td.info { overflow-wrap: anywhere; min-width: 16ch; }
+input.port { width: 9ch; }
+.pager { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+.packet-detail { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--gap); align-items: start; margin-top: var(--gap); }
+.packet-detail h4 { margin: 0 0 8px; font-size: var(--t-body); font-weight: 600; }
+.live-lines { display: grid; gap: 2px; font-family: var(--mono); font-size: 12px; overflow: hidden; }
+.live-lines > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
 /* Hex view. */
 .hex { margin: 0; padding: 10px; background: var(--ground); border: 1px solid #30363B; overflow: auto; max-height: 280px; }
 .hex-line { display: grid; grid-template-columns: 5ch 48ch 16ch; gap: 2ch; font-family: var(--mono); font-size: 12px; white-space: pre; }

@@ -97,6 +97,7 @@ def test_the_right_token_is_let_in(client: TestClient) -> None:
     body = response.json()
     assert body["version"] and body["mode"] == "desktop"
     assert body["schema"] == 1
+    assert "Modbus" in body["captures"]["protocols"] and body["captures"]["local_files"] is True
 
 
 def test_a_foreign_host_header_is_refused_even_with_the_token(client: TestClient) -> None:

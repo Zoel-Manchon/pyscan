@@ -48,7 +48,7 @@ from pyscan.domain.ports import HostDiscovery, ScanStrategy
 from pyscan.domain.targets import expand_targets
 from pyscan.domain.top_ports import top_ports
 from pyscan.server import system
-from pyscan.server.captures import CaptureError, CaptureLibrary, packet_row, protocol_of
+from pyscan.server.captures import MAX_PAGE, PROTOCOL_CHOICES, CaptureError, CaptureLibrary, packet_row, protocol_of
 from pyscan.server.config import ServerConfig
 from pyscan.server.errors import ConfirmationRequired, EngineError, NotFound
 from pyscan.server.events import EventBus
@@ -213,6 +213,13 @@ class Engine:
             "siem": self.siem.summary(),
             "jobs": [{"id": job.run_id, "kind": job.kind} for job in self.jobs.running()],
             "alerts": self.store.alert_counts(),
+            "captures": {
+                "protocols": list(PROTOCOL_CHOICES),
+                "page": MAX_PAGE,
+                "max_upload": self.config.max_upload,
+                "local_files": self.config.local_paths,
+                "record_limit": RECORD_LIMIT,
+            },
         }
 
     def techniques(self) -> list[dict[str, Any]]:
