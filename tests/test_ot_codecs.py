@@ -204,6 +204,29 @@ def test_monitor_service_ignores_heartbeats():
     assert list(service.run([None, None])) == []
 
 
+def test_a_quiet_live_capture_stops_when_cancelled():
+    """Stop is heard on heartbeats, not only between alerts.
+
+    A live capture on a quiet network yields nothing but heartbeats. If the
+    service only checked for a stop request when it had an alert to hand over,
+    it would never return, and the capture socket would stay open.
+    """
+    asked = 0
+
+    def heartbeats_for_ever():
+        while True:
+            yield None
+
+    def cancelled() -> bool:
+        nonlocal asked
+        asked += 1
+        return asked > 3
+
+    service = MonitorService(Detector())
+    assert list(service.run(heartbeats_for_ever(), cancelled=cancelled)) == []
+    assert asked == 4
+
+
 def test_monitor_service_filters_below_the_severity_floor():
     detector = Detector(baseline=Baseline.of(ot_traffic.HMI, ot_traffic.PLC))
     service = MonitorService(detector, min_severity=Severity.CRITICAL)

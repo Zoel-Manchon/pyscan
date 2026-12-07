@@ -18,7 +18,7 @@ knows about file containers.
 from __future__ import annotations
 
 import struct
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from pathlib import Path
 from typing import BinaryIO
 
@@ -56,6 +56,37 @@ def read_pcap(path: str | Path) -> Iterator[tuple[float, int, bytes]]:
             yield from _read_pcapng(handle)
         else:
             raise ValueError("Not a pcap or pcapng file (bad magic number).")
+
+
+def open_capture(path: str | Path) -> Generator[tuple[float, int, bytes], None, None]:
+    """Check a capture's header now, then stream its packets on demand.
+
+    `read_pcap` is lazy: a missing file or a bad magic number only surfaces at
+    the first packet, which for a TUI means inside a worker thread, after the
+    screen is up. This reads the first packet eagerly so those errors raise
+    here, where the caller can still report them cleanly, and hands back a
+    stream that is still read one packet at a time. A multi-gigabyte capture
+    never has to fit in memory to be checked.
+    """
+    frames = read_pcap(path)
+    try:
+        first = next(frames)
+    except StopIteration:
+        return _resume(None, frames)
+    return _resume(first, frames)
+
+
+def _resume(
+    first: tuple[float, int, bytes] | None, rest: Iterator[tuple[float, int, bytes]]
+) -> Generator[tuple[float, int, bytes], None, None]:
+    try:
+        if first is not None:
+            yield first
+        yield from rest
+    finally:
+        close = getattr(rest, "close", None)  # read_pcap is a generator: closing it closes the file
+        if close is not None:
+            close()  # even when the consumer stops early
 
 
 # ---------------------------------------------------------------------------

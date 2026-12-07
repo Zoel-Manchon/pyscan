@@ -12,7 +12,7 @@ pure. This layer only sequences them and keeps the running counters.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 from pyscan.domain.ot_detect import Alert, Detector, Severity, at_least
 from pyscan.domain.packet import decode
@@ -29,16 +29,23 @@ class MonitorService:
     def detector(self) -> Detector:
         return self._detector
 
-    def run(self, source: Iterable[Frame | None]) -> Iterator[Alert]:
-        """Yield alerts as frames arrive.
+    def run(
+        self,
+        source: Iterable[Frame | None],
+        cancelled: Callable[[], bool] | None = None,
+    ) -> Iterator[Alert]:
+        """Yield alerts as frames arrive, until the source ends or `cancelled()`.
 
         A None in the stream is the live capture's heartbeat — it means "no
-        packet this tick, but I am still here", and it exists so a consumer
-        (the TUI) can notice a quit request between packets. Passing it through
-        as a yield of nothing keeps the consumer responsive without inventing a
-        second control channel.
+        packet this tick, but I am still here". `cancelled` is asked on every
+        frame AND every heartbeat, so a consumer that wants to stop is heard
+        within one capture poll even on a network where nothing raises an
+        alert. Checking only between alerts would leave a quiet capture running
+        for ever, still holding its socket, after the operator pressed Stop.
         """
         for frame in source:
+            if cancelled is not None and cancelled():
+                return
             if frame is None:
                 continue
             ts, linktype, raw = frame

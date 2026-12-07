@@ -52,6 +52,140 @@ jobs:
       - name: Test (pytest + coverage gate)
         run: pytest -q
 
+  fast-capture:
+    # The optional Rust capture core, on all three systems. The test matrix
+    # above never builds it, which proves pyscan still works without Rust.
+    name: fast capture (Rust · ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Rust toolchain
+        # rustup is on every GitHub-hosted runner; no third-party action needed.
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/pyscan_capture/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('rust/pyscan_capture/Cargo.lock') }}
+
+      - name: libpcap (Linux)
+        # macOS ships libpcap. Windows needs Npcap, whose free edition cannot
+        # be installed unattended, so there the tests that need libpcap skip
+        # and the rest (the build, the fallback, the error path) still run.
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libpcap0.8
+
+      - name: Rust lint and unit tests
+        working-directory: rust/pyscan_capture
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo clippy --all-targets --features python -- -D warnings
+          cargo test
+
+      - name: Build the wheel
+        run: |
+          pip install "maturin>=1.5,<2"
+          maturin build --release -m rust/pyscan_capture/Cargo.toml -o dist
+
+      - name: Install pyscan with the wheel
+        run: |
+          pip install dist/pyscan_capture-*.whl
+          pip install -e ".[dev,fast]"
+          python -c "import pyscan_capture as m; print('pyscan-capture', m.__version__)"
+
+      - name: Test (pytest + coverage gate), Rust back end installed
+        run: pytest -q
+
+      - name: Live capture on loopback, with privileges (Linux, macOS)
+        # The suite above runs unprivileged, so its live tests skip. Run the
+        # integration tests once more as root, which may capture. sudo drops
+        # LD_LIBRARY_PATH, which setup-python's interpreter needs on Linux.
+        if: runner.os != 'Windows'
+        run: |
+          sudo env "PATH=$PATH" "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" PYTHONDONTWRITEBYTECODE=1             "$(command -v python)" -m pytest -q -rs --no-cov -p no:cacheprovider             tests/test_fast_capture_integration.py
+
+  desktop:
+    # pyscan.exe: the console in its own window, frozen with PyInstaller, with
+    # the Rust capture core inside. Built unsigned and kept as an artifact for
+    # testing only: sign it before anyone else runs it (README, "The console").
+    name: desktop (pyscan.exe)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/pyscan_capture/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('rust/pyscan_capture/Cargo.lock') }}
+
+      - name: Build the Rust core's wheel
+        run: |
+          pip install "maturin>=1.5,<2"
+          maturin build --release -m rust/pyscan_capture/Cargo.toml -o wheels
+
+      - name: Install
+        run: |
+          pip install wheels/pyscan_capture-*.whl
+          pip install -e ".[desktop]" "pyinstaller>=6.10"
+
+      - name: Build pyscan.exe (one folder)
+        run: pyinstaller packaging/pyscan.spec --noconfirm
+
+      - name: Self-test the built pyscan.exe
+        # A windowed exe has no console: it answers with its exit code and
+        # writes what it would have printed to pyscan.log in its data folder.
+        shell: pwsh
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP "pyscan-self-test"
+          $run = Start-Process -FilePath dist\pyscan\pyscan.exe -ArgumentList "--self-test", "--data-dir", $data -Wait -PassThru
+          Get-Content (Join-Path $data "pyscan.log") -ErrorAction SilentlyContinue
+          if ($run.ExitCode -ne 0) { throw "pyscan.exe --self-test exited $($run.ExitCode)" }
+
+      - name: Upload pyscan.exe, unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: pyscan-windows-unsigned
+          path: dist/pyscan/
+          if-no-files-found: error
+          retention-days: 14
+
   security:
     name: security
     runs-on: ubuntu-latest
@@ -97,6 +231,7 @@ jobs:
       - name: Install the built wheel and smoke-test the CLI
         run: |
           pip install dist/*.whl
+          python -c "import pathlib, pyscan.server as s; assert (pathlib.Path(s.__file__).parent / 'static' / 'js' / 'screens' / 'index.js').is_file(), 'the console page is missing from the wheel'"
           pyscan strategies
           pyscan lab /tmp/lab.pcap
           pyscan monitor /tmp/lab.pcap --hmi 10.10.30.10 --plc 10.10.30.21,10.10.40.7

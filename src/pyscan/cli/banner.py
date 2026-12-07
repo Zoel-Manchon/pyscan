@@ -7,55 +7,59 @@ legacy code page (cp1252) cannot encode it — printing it there raises
 UnicodeEncodeError and takes the whole command down. So the encoding is checked
 first and an ASCII wordmark stands in when the terminal cannot cope. A splash
 screen is never worth a crash.
+
+The wordmark is quiet on purpose: solid blocks in the terminal's own text
+colour, the drop shadow in rule grey. pyscan saves colour for alarms.
 """
 
 from __future__ import annotations
 
 from rich.console import Console
+from rich.text import Text
 
 from pyscan import __version__
+from pyscan.adapters.output import theme
 
-WORDMARK = r"""[bold green]
+WORDMARK = """\
 ██████╗ ██╗   ██╗███████╗ ██████╗ █████╗ ███╗   ██╗
 ██╔══██╗╚██╗ ██╔╝██╔════╝██╔════╝██╔══██╗████╗  ██║
 ██████╔╝ ╚████╔╝ ███████╗██║     ███████║██╔██╗ ██║
 ██╔═══╝   ╚██╔╝  ╚════██║██║     ██╔══██║██║╚██╗██║
 ██║        ██║   ███████║╚██████╗██║  ██║██║ ╚████║
-╚═╝        ╚═╝   ╚══════╝ ╚═════╝╚═╝  ╚═╝╚═╝  ╚═══╝[/bold green]"""
+╚═╝        ╚═╝   ╚══════╝ ╚═════╝╚═╝  ╚═╝╚═╝  ╚═══╝"""
 
-ASCII_WORDMARK = r"""[bold green]
+ASCII_WORDMARK = r"""
  _ __  _   _ ___  ___ __ _ _ __
 | '_ \| | | / __|/ __/ _` | '_ \
 | |_) | |_| \__ \ (_| (_| | | | |
 | .__/ \__, |___/\___\__,_|_| |_|
-|_|    |___/[/bold green]"""
+|_|    |___/"""
 
-TAGLINE = "hexagonal port & OT-protocol scanner · packet sniffer · ICS detection"
-ASCII_TAGLINE = "hexagonal port & OT-protocol scanner - packet sniffer - ICS detection"
+TAGLINE = "Port and OT-protocol scanner, packet sniffer and ICS intrusion detector."
 
 
 def _can_encode(console: Console, text: str) -> bool:
-    encoding = getattr(console.file, "encoding", None) or "utf-8"
-    try:
-        text.encode(encoding)
-    except (UnicodeEncodeError, LookupError):
-        return False
-    return True
+    return theme.can_encode(console, text)
+
+
+def _shaded(wordmark: str) -> Text:
+    """Solid blocks in the foreground colour, the box-drawing shadow in grey."""
+    text = Text()
+    for char in wordmark:
+        text.append(char, style=theme.STRONG if char == "█" else theme.RULE)
+    return text
 
 
 def render(console: Console | None = None) -> None:
     console = console or Console()
-    unicode_ok = _can_encode(console, WORDMARK + TAGLINE)
-    wordmark = WORDMARK if unicode_ok else ASCII_WORDMARK
-    tagline = TAGLINE if unicode_ok else ASCII_TAGLINE
-    arrow = "›" if unicode_ok else ">"
-
-    console.print(wordmark)
-    console.print(f"  [dim]{tagline}[/dim]")
-    console.print(
-        f"  [green]{arrow}[/green] [dim]v{__version__}   "
-        f"scan · sweep · sniff · monitor[/dim]\n"
-        if unicode_ok
-        else f"  [green]{arrow}[/green] [dim]v{__version__}   "
-        f"scan - sweep - sniff - monitor[/dim]\n"
-    )
+    if _can_encode(console, WORDMARK):
+        console.print()
+        console.print(_shaded(WORDMARK))
+    else:
+        console.print(Text(ASCII_WORDMARK, style=theme.STRONG))
+    console.print()
+    console.print(Text(TAGLINE, style=theme.MUTED))
+    version = Text("Version ", style=theme.MUTED)
+    version.append(__version__, style=theme.STRONG)
+    console.print(version)
+    console.print()

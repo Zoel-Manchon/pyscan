@@ -47,8 +47,21 @@ Issues = "https://github.com/Zoel-Manchon/pyscan/issues"
 
 [project.optional-dependencies]
 syn = ["scapy>=2.5"]
-tui = ["textual>=0.60"]
+# Live capture on Windows and macOS (Linux needs nothing extra). Windows also
+# needs Npcap, from npcap.com.
+live = ["scapy>=2.5"]
+tui = ["textual>=1.0"]
 lab = ["pymodbus>=3.5"]
+# The Rust capture core: libpcap on its own thread, a kernel BPF filter,
+# frames handed over in batches. It is its own wheel, built from this
+# repository with  pip install ./rust/pyscan_capture  (needs a Rust toolchain);
+# it is not on PyPI, so install it first and this extra is then satisfied.
+fast = ["pyscan-capture>=0.1"]
+# The console's engine room: the API and its live updates (`pyscan server`).
+server = ["fastapi>=0.115", "uvicorn>=0.30", "websockets>=13"]
+# The console in its own window (`pyscan desktop`, and what pyscan.exe is
+# built from): the server, plus pywebview over Edge WebView2 on Windows.
+desktop = ["pyscan[server]", "pywebview>=5.0"]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
@@ -57,7 +70,13 @@ dev = [
     "mypy>=1.11",
     "bandit>=1.7",
     "pip-audit>=2.7",
-    "textual>=0.60",
+    "textual>=1.0",
+    # The console's API is tested in every job; the window itself is not
+    # needed for that (its launcher is tested against a stand-in).
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "websockets>=13",
+    "httpx2>=2.0",  # what Starlette's TestClient uses
 ]
 
 [project.scripts]
@@ -88,14 +107,9 @@ exclude_lines = [
     "raise NotImplementedError",
     "if __name__ == .__main__.:",
 ]
-# Adapters that only exist to drive a terminal UI or a raw socket cannot be
-# covered without a TTY or root; they are kept thin precisely so that the
-# untested surface stays small and obvious.
-omit = [
-    "src/pyscan/adapters/output/sniff_tui.py",
-    "src/pyscan/adapters/output/monitor_tui.py",
-    "src/pyscan/adapters/capture/live_capture.py",
-]
+# Nothing is omitted. The two TUIs run headless under Textual's test pilot, and
+# live capture is tested against a stand-in for scapy; only the AF_PACKET
+# receive loop needs root, and it is a dozen lines.
 
 [tool.ruff]
 line-length = 120
@@ -116,7 +130,7 @@ warn_unreachable = true
 # scapy and textual are optional extras with no bundled stubs; the modules that
 # touch them are the only place an import can be missing.
 [[tool.mypy.overrides]]
-module = ["scapy.*", "textual.*"]
+module = ["scapy.*", "textual.*", "webview.*"]
 ignore_missing_imports = true
 # scapy ships no usable stubs and builds its layers dynamically, so following
 # its imports produces noise about attributes that exist perfectly well at run time.

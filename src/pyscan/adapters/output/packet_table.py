@@ -1,55 +1,81 @@
-"""Render decoded packets as a rich table — the mini-tshark view."""
+"""Render decoded packets as a rich table — the mini-tshark view.
+
+Packets are printed in batches as they are decoded, never collected first, so
+`pyscan sniff` on a multi-gigabyte capture starts printing at once and runs in
+constant memory. The columns have fixed minimum widths so the batches line up
+as one table; the header is printed once.
+"""
 
 from __future__ import annotations
 
-from rich import box
+from collections.abc import Callable, Iterable
+
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
+from pyscan.adapters.output import theme
 from pyscan.domain.packet import Packet
 
-_PROTO_STYLE = {
-    "TCP": "green",
-    "UDP": "cyan",
-    "ICMP": "yellow",
-    "ARP": "magenta",
-    "IPv6": "blue",
-}
-
-
-def _addr(ip: str | None, port: int | None) -> str:
-    if ip is None:
-        return "-"
-    return f"{ip}:{port}" if port is not None else ip
+BATCH = 500
 
 
 class PacketTableSink:
-    def __init__(self, console: Console | None = None) -> None:
+    def __init__(self, console: Console | None = None, batch: int = BATCH) -> None:
         self._console = console or Console()
+        self._batch = max(1, batch)
 
-    def emit(self, packets: list[Packet]) -> None:
-        if not packets:
-            self._console.print("[dim]No packets matched.[/dim]")
-            return
-        t0 = packets[0].ts
-        table = Table(box=box.SIMPLE_HEAVY, header_style="bold cyan", pad_edge=False)
-        table.add_column("#", justify="right", style="dim")
-        table.add_column("TIME", justify="right")
-        table.add_column("SOURCE")
-        table.add_column("DESTINATION")
-        table.add_column("PROTO")
-        table.add_column("LEN", justify="right", style="dim")
-        table.add_column("INFO")
-        for i, p in enumerate(packets, 1):
-            style = _PROTO_STYLE.get(p.protocol, "white")
-            table.add_row(
-                str(i),
-                f"{p.ts - t0:.3f}",
-                _addr(p.src, p.sport),
-                _addr(p.dst, p.dport),
-                f"[{style}]{p.protocol}[/{style}]",
-                str(p.length),
-                p.info,
-            )
+    def emit(self, packets: Iterable[Packet], empty_hint: str | Callable[[], str] = "") -> int:
+        """Print every packet; return how many there were.
+
+        `empty_hint` may be a callable, so a caller can explain an empty result
+        with what it only knows once the stream has been read.
+        """
+        shown = 0
+        t0: float | None = None
+        batch: list[Packet] = []
+        for packet in packets:
+            if t0 is None:
+                t0 = packet.ts
+            batch.append(packet)
+            if len(batch) == self._batch:
+                self._print(batch, t0, first=shown + 1)
+                shown += len(batch)
+                batch = []
+        if batch and t0 is not None:
+            self._print(batch, t0, first=shown + 1)
+            shown += len(batch)
+
+        if not shown:
+            hint = empty_hint() if callable(empty_hint) else empty_hint
+            self._console.print(Text(f"No packets matched.{hint}", style=theme.MUTED))
+            return 0
+        noun = "packet" if shown == 1 else "packets"
+        self._console.print(Text(f"{shown} {noun}", style=theme.MUTED))
+        return shown
+
+    def _print(self, packets: list[Packet], t0: float, first: int) -> None:
+        table = theme.data_table()
+        table.show_header = first == 1
+        table.add_column("#", justify="right", style=theme.MUTED, min_width=5)
+        table.add_column("Time", justify="right", style=theme.MUTED, min_width=9)
+        table.add_column("Source", min_width=21)
+        table.add_column("Destination", min_width=21)
+        table.add_column("Protocol", no_wrap=True, min_width=8)
+        table.add_column("Length", justify="right", style=theme.MUTED, min_width=6)
+        table.add_column("Info")
+        for i, p in enumerate(packets, first):
+            _add_row(table, i, p, t0)
         self._console.print(table)
-        self._console.print(f"[dim]{len(packets)} packets[/dim]")
+
+
+def _add_row(table: Table, i: int, p: Packet, t0: float) -> None:
+    table.add_row(
+        str(i),
+        f"{p.ts - t0:.3f}",
+        theme.endpoint(p.src, p.sport),
+        theme.endpoint(p.dst, p.dport),
+        theme.protocol_label(p),
+        str(p.length),
+        theme.untrusted(p.info),
+    )

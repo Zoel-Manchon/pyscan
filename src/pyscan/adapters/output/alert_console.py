@@ -1,31 +1,39 @@
 """Terminal output for OT alerts — the mini-IDS view.
 
-Severity drives colour, and every alert prints the same three lines: what
-happened, which ATT&CK for ICS technique it maps to, and what to do about it.
-That third line is the one that matters at 3am, so it is never optional.
+Every alert is one alarm-list entry: a priority badge, then what happened, which
+ATT&CK for ICS technique it maps to, and what to do about it. That last line is
+the one that matters at 3am, so it is never optional.
+
+The closing summary is an annunciator: one count per priority, lit only when
+something of that priority actually happened.
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from collections import Counter
 
 from rich.console import Console
-from rich.markup import escape
+from rich.text import Text
 
+from pyscan.adapters.output import theme
 from pyscan.domain.ot_detect import Alert, Detector, Severity
 
-_STYLE = {
-    Severity.CRITICAL: "bold red",
-    Severity.HIGH: "red",
-    Severity.MEDIUM: "yellow",
-    Severity.INFO: "cyan",
-}
+_PRIORITY_ORDER = (Severity.CRITICAL, Severity.HIGH, Severity.MEDIUM, Severity.INFO)
 
 
-def _clock(ts: float) -> str:
-    if not ts:
-        return "--:--:--"
-    return datetime.fromtimestamp(ts, tz=UTC).strftime("%H:%M:%S")
+def annunciator(counts: Counter[Severity], glyphs: theme.Glyphs = theme.UNICODE) -> Text:
+    """One count per priority; a priority with no alerts stays grey."""
+    line = Text()
+    for i, severity in enumerate(_PRIORITY_ORDER):
+        if i:
+            line.append("   ")
+        count = counts.get(severity, 0)
+        label = f"{glyphs.severity[severity]} {count} {severity.value}"
+        if count:
+            line.append(label, style=f"bold {theme.SEVERITY_COLOUR[severity]}")
+        else:
+            line.append(label, style=theme.MUTED)
+    return line
 
 
 class AlertConsoleSink:
@@ -33,25 +41,33 @@ class AlertConsoleSink:
 
     def __init__(self, console: Console | None = None) -> None:
         self._console = console or Console()
+        self._glyphs = theme.glyphs_for(self._console)
+        self._shown: Counter[Severity] = Counter()
 
     def emit(self, alert: Alert) -> None:
-        style = _STYLE.get(alert.severity, "white")
-        self._console.print(
-            f"[{style}][{alert.severity.value:>8}][/{style}] "
-            f"[dim]{_clock(alert.ts)}[/dim] "
-            f"[bold]{escape(alert.src):>15}[/bold] -> [bold]{escape(alert.dst):<15}[/bold] "
-            f"[cyan]{alert.protocol}[/cyan]  {escape(alert.summary)}"
-        )
-        self._console.print(
-            f"           [dim]ATT&CK:[/dim] {escape(alert.technique)}\n"
-            f"           [green]Action:[/green] {escape(alert.action)}"
-        )
+        self._shown[alert.severity] += 1
+        self._console.print(theme.alert_block(alert, theme.clock(alert.ts), self._glyphs))
 
     def summary(self, detector: Detector) -> None:
-        sources = ", ".join(sorted(detector.hostile_sources)) or "-"
-        operations = ", ".join(sorted(detector.observed_operations)) or "-"
-        self._console.print(
-            f"\n[dim]{detector.packets} OT packets - {detector.alerts} alerts[/dim]"
-        )
-        self._console.print(f"[dim]Hostile sources: {escape(sources)}[/dim]")
-        self._console.print(f"[dim]Operations seen: {escape(operations)}[/dim]")
+        sources = ", ".join(sorted(detector.hostile_sources)) or "none"
+        operations = ", ".join(sorted(detector.observed_operations)) or "none"
+
+        self._console.print()
+        self._console.print(theme.heading("Summary"))
+        totals = Text(style=theme.MUTED)
+        totals.append(str(detector.packets), style=theme.STRONG)
+        totals.append(" OT packets reviewed, ")
+        totals.append(str(detector.alerts), style=theme.STRONG)
+        totals.append(" alerts raised")
+        hidden = detector.alerts - sum(self._shown.values())
+        if hidden > 0:
+            totals.append(f" ({hidden} below --min-severity not shown)")
+        self._console.print(totals)
+        self._console.print(annunciator(self._shown, self._glyphs))
+
+        hostile = Text("Hostile sources: ", style=theme.MUTED)
+        hostile.append(sources, style=f"bold {theme.CRITICAL}" if detector.hostile_sources else theme.MUTED)
+        self._console.print(hostile)
+        seen = Text("Operations seen: ", style=theme.MUTED)
+        seen.append(operations)
+        self._console.print(seen)
