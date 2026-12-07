@@ -98,8 +98,7 @@ def _containment(detector: Detector) -> list[str]:
     actions += [action for ids, action in _EXTRA_ACTIONS if seen & ids]
     actions += [
         "Preserve the capture and this report as evidence.",
-        "Allow-list the sources permitted to reach the PLC, and alert on any write from a source "
-        "other than the HMI.",
+        "Allow-list the sources permitted to reach the PLC, and alert on any write from a source other than the HMI.",
     ]
     return [
         "Status: open. These are recommended actions, not a record of what was done.",
@@ -158,8 +157,7 @@ def build_report(
         "",
         "---",
         "",
-        "Availability > Integrity > Confidentiality. Detect, map, document, "
-        "isolate the source, report.",
+        "Availability > Integrity > Confidentiality. Detect, map, document, isolate the source, report.",
     ]
     return "\n".join(lines) + "\n"
 
