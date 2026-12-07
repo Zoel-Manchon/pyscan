@@ -188,6 +188,7 @@ def test_a_scan_is_refused_until_it_is_confirmed(client: TestClient) -> None:
     assert plan["what"] == "scan" and plan["targets"] == "127.0.0.1" and plan["addresses"] == 1
     assert plan["ports"] == 2 and plan["most_probes"] == 4
     assert plan["ot"] is True and plan["ot_ports"] == [502]
+    assert plan["ot_names"] == ["Modbus (502)"]
     assert client.get("/api/v1/runs").json() == []
     assert client.get("/api/v1/audit").json() == []
 

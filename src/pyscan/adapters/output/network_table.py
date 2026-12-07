@@ -9,7 +9,7 @@ from pyscan.adapters.output import theme
 from pyscan.adapters.output.sanitize import safe_text
 from pyscan.adapters.output.table import TableSink
 from pyscan.domain.models import NetworkReport, PortResult
-from pyscan.domain.ot_detect import OT_PORTS
+from pyscan.domain.ot_ports import OT_PORTS
 
 _SHOWN_SERVICES = 8
 

@@ -2,7 +2,8 @@
 
 This is the blue-team half of the project, and it is deliberately built on the
 exact same protocol codecs the scanner uses: `modbus.read_function_code`,
-`iec104.parse_apdus`, `s7comm.parse_job`. One decoder, two products. A rule
+`iec104.parse_apdus`, `s7comm.parse_job`, `dnp3.parse_messages`,
+`enip.parse_messages`. One decoder, two products. A rule
 engine that re-implemented MBAP framing for itself would drift away from the
 scanner the first time either was fixed.
 
@@ -24,15 +25,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from pyscan.domain import iec104, modbus, s7comm
+from pyscan.domain import dnp3, enip, iec104, modbus, s7comm
 from pyscan.domain.attack_ics import split_techniques
+from pyscan.domain.ot_ports import ENIP_IO_PORT, to_server
 from pyscan.domain.packet import Packet
 
 # Addresses arrive either as a CLI string or as an already-split iterable.
 Addresses = str | Iterable[str] | None
-
-# The three OT protocols this engine understands, by their registered port.
-OT_PORTS: dict[int, str] = {502: "Modbus", 2404: "IEC-104", 102: "S7comm"}
 
 
 class Severity(StrEnum):
@@ -62,6 +61,11 @@ class Alert:
     summary: str
     technique: str  # MITRE ATT&CK for ICS
     action: str  # what a responder should actually do
+    # "rule" for these rules; "deviation" from a learned baseline; "asset" for
+    # an inventory change. `key` names what the finding is about, so it can be
+    # accepted into a baseline later: (source, destination, protocol, operation).
+    category: str = "rule"
+    key: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,14 +146,7 @@ class Detector:
         technique: str,
         action: str,
     ) -> Alert:
-        self.alerts += 1
-        self.severity_counts[severity] = self.severity_counts.get(severity, 0) + 1
-        for technique_id, name in split_techniques(technique):
-            key = f"{technique_id} {name}"
-            self.technique_counts[key] = self.technique_counts.get(key, 0) + 1
-        if self._unauthorised(pkt.src) and severity is not Severity.INFO:
-            self.hostile_sources.add(str(pkt.src))
-        return Alert(
+        alert = Alert(
             ts=pkt.ts,
             severity=severity,
             src=str(pkt.src),
@@ -159,20 +156,36 @@ class Detector:
             technique=technique,
             action=action,
         )
+        self.record(alert)
+        return alert
+
+    def record(self, alert: Alert) -> None:
+        """Count an alert in the run's totals: these rules' own, or a baseline deviation."""
+        self.alerts += 1
+        self.severity_counts[alert.severity] = self.severity_counts.get(alert.severity, 0) + 1
+        for technique_id, name in split_techniques(alert.technique):
+            key = f"{technique_id} {name}"
+            self.technique_counts[key] = self.technique_counts.get(key, 0) + 1
+        if self._unauthorised(alert.src) and alert.severity is not Severity.INFO:
+            self.hostile_sources.add(alert.src)
 
     # -- the entry point ----------------------------------------------------
     def feed(self, pkt: Packet) -> list[Alert]:
         """Return every alert this packet justifies (usually none)."""
-        if pkt.protocol != "TCP" or pkt.dport is None:
-            return []
-        protocol = OT_PORTS.get(pkt.dport)
+        protocol = to_server(pkt)
         if protocol is None or not self._protected(pkt.dst):
+            return []
+        if pkt.protocol == "UDP" and pkt.dport == ENIP_IO_PORT:
+            # Cyclic I/O flows both ways on 2222, and a Forward_Open on 44818,
+            # which the rules do read, set it up. The learned baseline still
+            # sees a new pair here.
             return []
 
         self.packets += 1
         out: list[Alert] = []
 
-        if "S" in pkt.flags and "A" not in pkt.flags and self._unauthorised(pkt.src):
+        syn = pkt.protocol == "TCP" and "S" in pkt.flags and "A" not in pkt.flags
+        if syn and self._unauthorised(pkt.src):
             out.append(
                 self._alert(
                     pkt, Severity.MEDIUM, protocol,
@@ -190,8 +203,12 @@ class Detector:
             out.extend(self._modbus(pkt))
         elif protocol == "IEC-104":
             out.extend(self._iec104(pkt))
-        else:
+        elif protocol == "S7comm":
             out.extend(self._s7comm(pkt))
+        elif protocol == "DNP3":
+            out.extend(self._dnp3(pkt))
+        elif protocol == "EtherNet/IP":
+            out.extend(self._enip(pkt))
         return out
 
     # -- per-protocol rules -------------------------------------------------
@@ -323,3 +340,136 @@ class Detector:
                 )
             ]
         return []
+
+    def _dnp3(self, pkt: Packet) -> list[Alert]:
+        out: list[Alert] = []
+        for message in dnp3.parse_messages(pkt.payload):
+            if message.is_response or not message.from_master:
+                continue
+            self.observed_operations.add(f"DNP3 {message.name}")
+            rule = _DNP3_RULES.get(message.function) or _DNP3_KIND_RULES.get(message.kind)
+            if rule is None or message.function == _DNP3_SELECT:
+                continue
+            when_hostile, summary, technique, action = rule
+            out.append(
+                self._alert(
+                    pkt, self._severity(pkt.src, when_hostile), "DNP3",
+                    f"{summary} - {message.name} (outstation {message.destination})",
+                    technique, action,
+                )
+            )
+        return out
+
+    def _enip(self, pkt: Packet) -> list[Alert]:
+        out: list[Alert] = []
+        for message in enip.parse_messages(pkt.payload):
+            if message.reply:
+                continue  # a device answering ListIdentity, not anyone asking
+            if message.discovery:
+                self.observed_operations.add(f"EtherNet/IP {message.name}")
+                if self._unauthorised(pkt.src):
+                    out.append(
+                        self._alert(
+                            pkt, Severity.MEDIUM, "EtherNet/IP",
+                            f"Reconnaissance - {message.name}",
+                            "T0888 Remote System Information Discovery",
+                            "The device just told this source its vendor, model and firmware. "
+                            "Track the source: the next message is aimed.",
+                        )
+                    )
+                continue
+            # One alarm per kind of operation in a message, however many
+            # requests a Multiple Service Packet bundles.
+            grouped: dict[enip.ServiceKind, list[enip.CipRequest]] = {}
+            for request in message.requests:
+                self.observed_operations.add(f"EtherNet/IP {request.name}")
+                if request.kind in _ENIP_RULES:
+                    grouped.setdefault(request.kind, []).append(request)
+            for kind, requests in grouped.items():
+                when_hostile, summary, technique, action = _ENIP_RULES[kind]
+                first = requests[0]
+                more = f" (+{len(requests) - 1} more)" if len(requests) > 1 else ""
+                target = f" on {first.target}" if first.target else ""
+                out.append(
+                    self._alert(
+                        pkt, self._severity(pkt.src, when_hostile), "EtherNet/IP",
+                        f"{summary} - {first.name}{target}{more}",
+                        technique, action,
+                    )
+                )
+        return out
+
+
+# What each DNP3 function earns, when it comes from the wrong station:
+# (severity, summary, technique, action).
+_Rule = tuple[Severity, str, str, str]
+_DNP3_OPERATE: _Rule = (
+    Severity.CRITICAL, "CONTROL COMMAND", "T0855 Unauthorized Command Message",
+    "An output was driven. Confirm with operations what moved, isolate the source, "
+    "and do not trip the outstation yourself.",
+)
+_DNP3_RESTART: _Rule = (
+    Severity.CRITICAL, "Outstation restart", "T0816 Device Restart/Shutdown",
+    "The outstation is being restarted: it stops reporting while it boots. "
+    "Isolate the source and watch for commands in the blind window.",
+)
+_DNP3_RULES: dict[int, _Rule] = {
+    **dict.fromkeys(dnp3.OPERATE, _DNP3_OPERATE),
+    **dict.fromkeys(dnp3.RESTART, _DNP3_RESTART),
+    dnp3.DISABLE_UNSOLICITED: (
+        Severity.HIGH, "Reporting silenced", "T0804 Block Reporting Message",
+        "The outstation was told to stop reporting changes. Re-enable it from the master "
+        "and treat a quiet HMI as untrustworthy until you have.",
+    ),
+}
+_DNP3_KIND_RULES: dict[dnp3.FunctionKind, _Rule] = {
+    dnp3.FunctionKind.MODE: (
+        Severity.CRITICAL, "Application control", "T0858 Change Operating Mode",
+        "Someone is initialising, starting or stopping the outstation's application. "
+        "Alert operations before anything else.",
+    ),
+    dnp3.FunctionKind.FILE: (
+        Severity.HIGH, "File transfer", "T0867 Lateral Tool Transfer",
+        "Configuration or firmware is moving to or from the outstation. Preserve the capture "
+        "and compare the device's files with a known-good copy.",
+    ),
+    dnp3.FunctionKind.PROGRAM: (
+        Severity.CRITICAL, "Configuration change", "T0843 Program Download",
+        "A configuration is being saved or activated on the outstation. Isolate the source "
+        "and preserve evidence before anyone reverts it.",
+    ),
+    dnp3.FunctionKind.WRITE: (
+        Severity.HIGH, "Value change", "T0836 Modify Parameter",
+        "A value on the outstation was changed. Check it against the setpoint sheet.",
+    ),
+}
+# Select is the first half of select-before-operate: the Operate that follows
+# is what the rules alarm on, so a Select alone raises nothing.
+_DNP3_SELECT = 3
+
+_ENIP_RULES: dict[enip.ServiceKind, _Rule] = {
+    enip.ServiceKind.WRITE: (
+        Severity.CRITICAL, "WRITE to the process", "T0855 Unauthorized Command Message",
+        "A tag in the controller was written. Confirm the source is not the HMI, then isolate it.",
+    ),
+    enip.ServiceKind.SET_ATTRIBUTE: (
+        Severity.CRITICAL, "Device parameter changed", "T0836 Modify Parameter",
+        "A CIP attribute on the device was set. Read it back and compare it with the configuration.",
+    ),
+    enip.ServiceKind.RESET: (
+        Severity.CRITICAL, "Device reset", "T0816 Device Restart/Shutdown",
+        "The device or one of its objects is being reset. Isolate the source; expect a gap in data.",
+    ),
+    enip.ServiceKind.MODE: (
+        Severity.CRITICAL, "Controller mode change", "T0858 Change Operating Mode",
+        "Someone is starting or stopping the controller. Alert operations before anything else.",
+    ),
+    enip.ServiceKind.DOWNLOAD: (
+        Severity.CRITICAL, "Program download", "T0843 Program Download",
+        "Logic or a file is being written to the device. Isolate the source and preserve the capture.",
+    ),
+    enip.ServiceKind.UPLOAD: (
+        Severity.HIGH, "Program upload", "T0845 Program Upload",
+        "The device's logic or files are being copied off it: the attacker is studying the process.",
+    ),
+}

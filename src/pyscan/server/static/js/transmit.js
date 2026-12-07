@@ -6,8 +6,6 @@
 import { post } from "./api.js";
 import { confirm, count, dateTime, h, plural, table, toast } from "./dom.js";
 
-const OT_NAMES = { 502: "Modbus (502)", 2404: "IEC-104 (2404)", 102: "S7comm (102)" };
-
 function planBody(plan) {
   const many = plan.addresses > 1;
   const facts = h("dl", { class: "facts" },
@@ -24,7 +22,7 @@ function planBody(plan) {
     ? h("div", { class: "caution", role: "note" },
       h("strong", {}, "OT devices may be on the receiving end. "),
       plan.ot_ports.length
-        ? `The ports include ${plan.ot_ports.map((p) => OT_NAMES[p] ?? p).join(", ")}. `
+        ? `The ports include ${(plan.ot_names ?? plan.ot_ports).join(", ")}. `
         : `${plan.technique} talks the device's own protocol. `,
       "Some PLCs and RTUs fault, restart or drop their HMI sessions when probed. Go ahead only with the asset owner's agreement, outside production hours, at a low rate.")
     : null;

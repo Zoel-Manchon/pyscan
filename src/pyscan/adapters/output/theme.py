@@ -33,7 +33,8 @@ from rich.text import Text
 
 from pyscan.adapters.output.sanitize import safe_text
 from pyscan.domain.models import PortState
-from pyscan.domain.ot_detect import OT_PORTS, Alert, Severity
+from pyscan.domain.ot_detect import Alert, Severity
+from pyscan.domain.ot_ports import ot_protocol
 
 if TYPE_CHECKING:
     from pyscan.domain.packet import Packet
@@ -249,9 +250,9 @@ def port_state_text(state: PortState, glyphs: Glyphs = UNICODE) -> Text:
 
 def protocol_label(packet: Packet) -> Text:
     """Name the OT protocol when there is one; otherwise the transport."""
-    for port in (packet.dport, packet.sport):
-        if port is not None and packet.protocol == "TCP" and port in OT_PORTS:
-            return Text(OT_PORTS[port], style=f"bold {SIGNAL}")
+    name = ot_protocol(packet)
+    if name is not None:
+        return Text(name, style=f"bold {SIGNAL}")
     style = STEEL if packet.protocol in _QUIET_PROTOCOLS else ""
     return untrusted(packet.protocol, style=style)
 

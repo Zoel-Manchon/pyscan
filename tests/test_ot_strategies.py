@@ -14,7 +14,7 @@ from collections.abc import Callable
 import pytest
 
 from pyscan.adapters.strategies import get_strategy
-from pyscan.domain import modbus, s7comm
+from pyscan.domain import enip, modbus, s7comm
 from pyscan.domain.models import PortState
 
 Responder = Callable[[bytes], bytes | None]
@@ -135,10 +135,7 @@ def s7_plc(order: bytes = b"6ES7 315-2EH14-0AB0 "):
             return _tpkt(bytes([0x11, s7comm.COTP_CC]) + bytes(15))
         if step["n"] == 2:
             return _tpkt(bytes([0x02, 0xF0, 0x80]) + bytes([0x32, 0x03]) + bytes(10))
-        header = bytes([0x02, 0xF0, 0x80]) + bytes([0x32, 0x07, 0, 0, 0, 2, 0, 8, 0, 0])
-        parameter = bytes(8)
-        data = bytes([0xFF, 0x09, 0x00, 0x00]) + bytes(8) + order + bytes(8)
-        return _tpkt(header + parameter + data)
+        return s7comm.build_szl_response(order.decode("ascii").strip(), firmware=(3, 2, 6))
 
     return respond
 
@@ -148,7 +145,7 @@ async def test_s7comm_reads_the_module_order_number():
         result = await get_strategy("s7comm").scan_port(host, port, 2.0)
     assert result.state is PortState.OPEN
     assert result.banner is not None and result.banner.startswith("S7comm")
-    assert "6ES7" in result.banner
+    assert result.banner == "S7comm 6ES7 315-2EH14-0AB0 firmware V3.2.6"
 
 
 async def test_s7comm_gives_up_politely_when_cotp_is_refused():
@@ -200,3 +197,54 @@ def unused_port() -> int:
     port = sock.getsockname()[1]
     sock.close()
     return port
+
+
+# --------------------------------------------------------------------------
+# EtherNet/IP
+# --------------------------------------------------------------------------
+def enip_device(reply: bytes | None = None):
+    """A fake CIP device: it knows ListIdentity and nothing else."""
+    identity = enip.Identity(1, 0x0E, 55, "20.11", "0x00C0FFEE", "1756-L81E/B")
+    answer = reply if reply is not None else enip.build_identity_reply(identity)
+
+    def respond(request: bytes) -> bytes | None:
+        return answer if request == enip.build_list_identity() else None
+
+    return respond
+
+
+async def test_enip_reads_the_identity_with_one_list_identity():
+    server = Server(enip_device())
+    async with server as (host, port):
+        result = await get_strategy("enip").scan_port(host, port, 2.0)
+    assert result.state is PortState.OPEN
+    assert result.banner == "EtherNet/IP Rockwell Automation/Allen-Bradley 1756-L81E/B rev 20.11"
+    assert server.requests == [enip.build_list_identity()]  # one read-only request, nothing more
+
+
+async def test_enip_names_a_device_that_answers_without_an_identity():
+    async with Server(enip_device(enip.encapsulate(enip.LIST_IDENTITY))) as (host, port):
+        result = await get_strategy("enip").scan_port(host, port, 2.0)
+    assert result.banner == "EtherNet/IP"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        enip.encapsulate(0x0004),  # some other command
+        enip.encapsulate(enip.LIST_IDENTITY)[:2] + b"\xff\xff" + bytes(20),  # absurd length
+        b"\x63\x00",  # cut short
+    ],
+)
+async def test_enip_gives_no_banner_for_a_wrong_or_short_answer(reply):
+    async with Server(enip_device(reply)) as (host, port):
+        result = await get_strategy("enip").scan_port(host, port, 0.5)
+    assert result.state is PortState.OPEN
+    assert result.banner is None
+
+
+async def test_enip_reports_a_closed_port():
+    async with Server(enip_device()) as (host, port):
+        pass
+    result = await get_strategy("enip").scan_port(host, port, 0.5)
+    assert result.state in (PortState.CLOSED, PortState.FILTERED)

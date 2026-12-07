@@ -21,6 +21,7 @@ from pathlib import Path
 from pyscan.adapters.output.sanitize import safe_text
 from pyscan.domain.attack_ics import kill_chain_position, split_techniques, tactic_of
 from pyscan.domain.ot_detect import Detector, Severity
+from pyscan.domain.ot_ports import describe_ports
 
 TimelineEntry = tuple[str, str, str]  # (UTC time, kind, detail)
 
@@ -33,6 +34,10 @@ _EXTRA_ACTIONS: tuple[tuple[frozenset[str], str], ...] = (
     (frozenset({"T0843"}), "Compare the controller's program with the last known-good copy before it runs again."),
     (frozenset({"T0858", "T0813"}), "Confirm the controller's operating mode and run state with operations."),
     (frozenset({"T0804"}), "Restore and verify telemetry; do not trust a quiet HMI until it is confirmed."),
+    (frozenset({"T0816"}), "Confirm every restarted device came back in its expected mode and configuration."),
+    (frozenset({"T0845"}), "Treat the uploaded program as disclosed: review what it reveals about the process."),
+    (frozenset({"T0867"}), "Compare the device's files and firmware with a known-good copy."),
+    (frozenset({"T0836"}), "Read back every changed parameter and restore it from the configuration of record."),
 )
 
 
@@ -139,7 +144,7 @@ def build_report(
         "",
         f"- Hostile source(s): `{sources}`",
         f"- Operations observed: `{operations}`",
-        "- OT ports in scope: 502 (Modbus) / 2404 (IEC-104) / 102 (S7comm)",
+        f"- OT ports in scope: {describe_ports()}",
         "",
         "## 3. Timeline (UTC)",
         "",

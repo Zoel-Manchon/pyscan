@@ -34,7 +34,12 @@ class _Signature:
 # Order matters: most specific first. A signature may capture a (?P<version>...)
 # group and/or a (?P<product>...) group; product on the row is the fixed name.
 _SIGNATURES: list[_Signature] = [
-    _Signature("s7comm", None, re.compile(r"S7comm(?:\s+(?P<product>.+))?", re.I)),
+    _Signature(
+        "s7comm", None, re.compile(r"S7comm(?:\s+(?P<product>.+?))?(?:\s+firmware\s+(?P<version>V[\d.]+))?\s*$", re.I)
+    ),
+    _Signature(
+        "enip", None, re.compile(r"EtherNet/IP(?:\s+(?P<product>.+?))?(?:\s+rev\s+(?P<version>[\d.]+))?\s*$", re.I)
+    ),
     _Signature("iec-104", None, re.compile(r"IEC 60870-5-104", re.I)),
     _Signature("modbus", None, re.compile(r"Modbus/TCP(?:\s+(?P<product>.+?))?(?:\s+v(?P<version>[\d.]+))?\s*$", re.I)),
     _Signature("ssh", "OpenSSH", re.compile(r"SSH-[\d.]+-OpenSSH[_-](?P<version>[\w.]+)", re.I)),

@@ -41,7 +41,8 @@ from pyscan.application.scan_service import ScanService
 from pyscan.application.sweep_service import SweepService
 from pyscan.domain import ot_traffic
 from pyscan.domain.models import PortResult, PortState, ScanReport, ScanTarget
-from pyscan.domain.ot_detect import OT_PORTS, Alert, Baseline, Detector, Severity
+from pyscan.domain.ot_detect import Alert, Baseline, Detector, Severity
+from pyscan.domain.ot_ports import all_port_numbers, port_name
 from pyscan.domain.packet import decode
 from pyscan.domain.port_spec import parse_port_spec
 from pyscan.domain.ports import HostDiscovery, ScanStrategy
@@ -78,9 +79,10 @@ TECHNIQUES: dict[str, str] = {
     "modbus": "Connects to Modbus/TCP and reads the device identification.",
     "iec104": "Opens an IEC 60870-5-104 link and asks whether it answers.",
     "s7comm": "Connects to Siemens S7comm and reads the module identification.",
+    "enip": "Asks an EtherNet/IP device for its identity with one ListIdentity.",
 }
-OT_TECHNIQUES = frozenset({"modbus", "iec104", "s7comm"})
-OT_PORT_NUMBERS = frozenset(OT_PORTS)
+OT_TECHNIQUES = frozenset({"modbus", "iec104", "s7comm", "enip"})
+OT_PORT_NUMBERS = all_port_numbers()
 
 
 @dataclass(frozen=True, slots=True)
@@ -602,6 +604,7 @@ class Engine:
             "technique": technique,
             "ot": technique in OT_TECHNIQUES or bool(OT_PORT_NUMBERS.intersection(ports)),
             "ot_ports": sorted(OT_PORT_NUMBERS.intersection(ports)),
+            "ot_names": [f"{port_name(port)} ({port})" for port in sorted(OT_PORT_NUMBERS.intersection(ports))],
             "max_rate": max_rate,
             "most_probes": addresses * len(ports) * (retries + 1),
             **extra,

@@ -61,6 +61,7 @@ FUNCTIONS: dict[int, tuple[str, JobClass]] = {
 class S7Info:
     is_s7: bool
     order_number: str | None = None
+    firmware: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,30 +146,65 @@ def is_s7_response(data: bytes) -> bool:
     return len(data) >= 8 and data[0] == 0x03 and data[7] == S7_PROTOCOL_ID
 
 
-def parse_szl(data: bytes) -> S7Info | None:
-    """Best-effort extraction of the module order number from an SZL response.
+# SZL 0x0011 (module identification): each record is
+#   index(2) | MLFB(20) | BGTyp(2) | Ausbg(2) | Ausbe(2)
+# Index 0x0001 names the module; index 0x0007 carries the firmware version,
+# as 'V' then three version bytes across Ausbg and Ausbe.
+SZL_RECORD = 28
+SZL_INDEX_MODULE = 0x0001
+SZL_INDEX_FIRMWARE = 0x0007
+_MAX_RECORDS = 16
 
-    Returns is_s7=True whenever the framing is S7comm, with order_number filled
-    in if the standard SZL-0x0011 layout is present. Defensive on purpose: a
+
+def parse_szl(data: bytes) -> S7Info | None:
+    """The module order number (MLFB) and firmware from an SZL 0x0011 response.
+
+    Returns is_s7=True whenever the framing is S7comm, with the fields filled
+    in when the standard record layout is present. Defensive on purpose: a
     confirmed S7 handshake is the reliable signal; the MLFB is a bonus.
     """
     if not is_s7_response(data):
         return None
-    try:
-        parlen = struct.unpack(">H", data[13:15])[0]
-        section = data[17 + parlen:]  # the data block, after the parameter
-        if len(section) >= 12 and section[0] == 0xFF:
-            record = section[12:]
-            if len(record) >= 20:
-                raw = record[:20].decode("latin-1", errors="replace")
-                order = "".join(c for c in raw if c.isprintable()).strip()
-                return S7Info(is_s7=True, order_number=order or None)
-    except (IndexError, struct.error):
-        pass
-    return S7Info(is_s7=True)
+    if len(data) < 17:
+        return S7Info(is_s7=True)
+    parlen = struct.unpack_from(">H", data, 13)[0]
+    section = data[17 + parlen :]  # the data block, after the parameter
+    if len(section) < 12 or section[0] != 0xFF:
+        return S7Info(is_s7=True)
+    # return code(1) transport(1) length(2) SZL id(2) index(2) record size(2) count(2)
+    size, count = struct.unpack_from(">HH", section, 8)
+    if size < SZL_RECORD:
+        return S7Info(is_s7=True)
+    order = firmware = None
+    for number in range(min(count, _MAX_RECORDS)):
+        record = section[12 + number * size : 12 + (number + 1) * size]
+        if len(record) < SZL_RECORD:
+            break
+        index = (record[0] << 8) | record[1]
+        if index == SZL_INDEX_MODULE and order is None:
+            raw = record[2:22].decode("latin-1", errors="replace")
+            order = "".join(c for c in raw if c.isprintable()).strip() or None
+        elif index == SZL_INDEX_FIRMWARE and firmware is None:
+            firmware = f"V{record[25]}.{record[26]}.{record[27]}"
+    return S7Info(is_s7=True, order_number=order, firmware=firmware)
+
+
+def build_szl_response(order_number: str, firmware: tuple[int, int, int] | None = None) -> bytes:
+    """An SZL 0x0011 response, laid out as the spec says: for the lab and the tests."""
+    records = [(SZL_INDEX_MODULE, order_number.encode("ascii")[:20].ljust(20), b"\x00\x00" * 3)]
+    if firmware is not None:
+        major, minor, patch = firmware
+        records.append((SZL_INDEX_FIRMWARE, b" " * 20, b"\x00\x00" + bytes([0x56, major, minor, patch])))
+    body = b"".join(struct.pack(">H", index) + mlfb + tail for index, mlfb, tail in records)
+    szl = struct.pack(">HHHH", 0x0011, 0x0000, SZL_RECORD, len(records)) + body
+    section = bytes([0xFF, 0x09]) + struct.pack(">H", len(szl)) + szl
+    param = bytes([0x00, 0x01, 0x12, 0x08, 0x12, 0x84, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00])
+    s7 = bytes([0x32, 0x07, 0x00, 0x00, 0x00, 0x02]) + struct.pack(">HH", len(param), len(section))
+    return _tpkt(_COTP_DT + s7 + param + section)
 
 
 def describe(info: S7Info | None) -> str | None:
     if not info or not info.is_s7:
         return None
-    return "S7comm" + (f" {info.order_number}" if info.order_number else "")
+    text = "S7comm" + (f" {info.order_number}" if info.order_number else "")
+    return text + (f" firmware {info.firmware}" if info.firmware else "")

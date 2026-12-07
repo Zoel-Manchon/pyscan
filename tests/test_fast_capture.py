@@ -19,7 +19,10 @@ from pyscan.adapters.capture import fast_capture as fast
 from pyscan.adapters.capture import live_capture as live
 from pyscan.domain.packet import LINKTYPE_ETHERNET, LINKTYPE_RAW
 
-OT_PLAIN = "tcp port 502 or tcp port 2404 or tcp port 102"
+OT_PLAIN = (
+    "tcp port 502 or tcp port 2404 or tcp port 102 or tcp port 20000 or tcp port 44818"
+    " or udp port 20000 or udp port 44818 or udp port 2222"
+)
 
 
 class FakeCapture:

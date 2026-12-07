@@ -14,7 +14,7 @@ _WELL_KNOWN: dict[int, str] = {
     1433: "mssql", 1883: "mqtt", 3306: "mysql", 3389: "rdp", 5432: "postgres",
     5672: "amqp", 6379: "redis", 8080: "http-alt", 8443: "https-alt", 9200: "elasticsearch",
     # OT/ICS additions you'll want for the CIUDEN side later:
-    502: "modbus", 2404: "iec-104", 20000: "dnp3", 102: "s7comm",
+    502: "modbus", 2404: "iec-104", 20000: "dnp3", 102: "s7comm", 44818: "enip",
 }
 
 
