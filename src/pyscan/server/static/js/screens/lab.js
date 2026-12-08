@@ -8,6 +8,7 @@ import { count, dateTime, h, plural, problem, replace, segmented } from "../dom.
 export default {
   id: "lab",
   title: "Lab",
+  needs: "operate", // left off the bar for roles without it
   mount(root, { navigate }) {
     const view = { lab: null, speed: "1", learning: null };
     const offs = [];

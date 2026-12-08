@@ -36,7 +36,7 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 | **The one idea** | The engine never changes. A new scan technique is a new file and one `@register` line. A new output format is one interface. A whole second product — the IDS — is a new rule module over decoders that already existed. |
 | **Where the line is** | Probing (I/O) is kept apart from identifying (pure logic). The domain knows nothing about sockets, files, the terminal or Typer, so every rule and every codec is testable in memory. |
 | **Built with** | Python 3.11+ · asyncio · Typer · rich · Textual. The console adds FastAPI, uvicorn and pywebview, and ships as `pyscan.exe`. scapy is optional: the raw SYN scan, and live capture on Windows and macOS. So is a Rust capture core (`pyscan-capture`): libpcap on its own thread, with a kernel filter, on every OS. |
-| **Quality** | **743 tests** and 36 Rust tests, **93% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
+| **Quality** | **850 tests** and 36 Rust tests, **94% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
 | **OT posture** | Read-only, and meant for simulators. On live ICS gear the scan can *be* the incident. |
 | **Try it** | `pip install -e ".[desktop]"` then `pyscan desktop`, and follow the Lab screen. Or, in a terminal: `pyscan lab capture.pcap`, then `pyscan baseline learn capture-normal.pcap` and `pyscan monitor capture.pcap --baseline baseline.json` |
 
@@ -129,15 +129,17 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 - **`pyscan desktop`** — every feature above in one window. Alarms are
   acknowledged and annotated, the inventory grows from every scan, and the
   incident report is written from the run. It also ships as `pyscan.exe`.
-- **`pyscan server`** — the same console served to browsers, the start of a
-  central console.
+- **`pyscan server`** — the same console served to browsers, for a team:
+  each person signs in with their own account, or through the organisation's
+  identity provider, and their role decides what they may do.
 - **`pyscan sensor`** — pyscan without a screen beside a SPAN port at another
   site, reporting alarms, inventory and learned baselines to one console over
   mutual TLS. It only listens, and keeps what it finds on disk while the link
   is down.
-- **Safe by construction** — loopback, a token for each launch, a `Host` check
-  and no CORS. Nothing transmits without the operator's confirmation, and
-  every transmission is audited. [The console](#the-console) explains how.
+- **Safe by construction** — loopback, a secret for each session, a `Host`
+  check and no CORS. Served, every request carries a role and every route
+  names the permission it needs. Nothing transmits without the operator's
+  confirmation, and every transmission is audited. [The console](#the-console) explains how.
 
 ---
 
@@ -145,7 +147,7 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 
 ```bash
 pip install -e ".[dev,tui]"     # or: make dev
-pytest -q                        # 743 tests (8 need the Rust core), 93% covered
+pytest -q                        # 850 tests (8 need the Rust core), 94% covered
 ```
 
 ### The offline demo — no network, no privileges, sixty seconds
@@ -364,9 +366,12 @@ pyscan desktop --browser        # the same console in your default browser
 | SIEM | Forwarding destinations, each with its counters, plus a test event that shows the exact line sent |
 | Reports | Markdown incident reports written from a monitor run, which you can copy, save or download |
 | Lab | Two practice captures of one plant, in six steps: learn the baseline from the normal shift, replay the attack against it, acknowledge or accept, write the report, test the SIEM |
+| Users | On a served console, for administrators: who may sign in and with which role. Add an account, change a role, reset a password, sign someone out, disable an account |
 
 `Alt+1` to `Alt+9`, and `Alt+0` for Reports, move between the first ten; the
-Lab is one click on the bar. Once sensors report from more than one site,
+Lab and Users are one click on the bar. On a served console, the bar and each
+display show only what the signed-in role may do: a viewer sees no Scan, no
+Sweep and no acknowledge button. Once sensors report from more than one site,
 Inventory and Baseline show a site picker, and the monitor filters and tags its
 alarms by site.
 
@@ -381,21 +386,81 @@ launch, and the window opens on them. Closing the window stops every job.
 Captures open where they lie on disk, so a large file is never uploaded, and
 reports are saved through the system's Save dialog.
 
-**`pyscan server`** serves the same console to browsers. It is the start of the
-central console for a team:
+**`pyscan server`** serves the same console to browsers, for a team:
 
 ```bash
 pip install -e ".[server]"
-pyscan server                                   # 127.0.0.1:8750; prints the sign-in link
+pyscan server                                   # 127.0.0.1:8750; prints the administrator's link
 pyscan server --host 10.10.50.20 --allow-host pyscan.plant.example \
     --tls-cert cert.pem --tls-key key.pem       # reachable by name, over HTTPS
 ```
 
-The sign-in link carries that launch's token, so treat it like a password.
 Listening on every address requires `--allow-host` with the name browsers will
-use. Without TLS, pyscan warns that the token crosses the network in clear
-text. Accounts and roles are planned for a later release. Until then, anyone
-holding the link can operate the console.
+use. Without TLS, pyscan warns that passwords and the launch link cross the
+network in clear text.
+
+### Accounts and roles
+
+On a served console everyone signs in at `/login` with an account of their
+own. The link `pyscan server` prints at start-up signs in as administrator:
+it carries a secret made for that launch, so treat it like a password. It is
+how the first accounts are added, and the way back in for whoever can read the
+server's output.
+
+Administrators manage accounts on the Users display, or from the command line
+on the console's machine:
+
+```bash
+pyscan users add ana.garcia --role operator     # prints a one-time password, shown once
+pyscan users add marc --role admin --password-stdin < first-password.txt
+pyscan users list                               # role, how each signs in, last sign-in, state
+pyscan users set-role ana.garcia analyst
+pyscan users reset-password ana.garcia          # a new one-time password; her sessions end
+pyscan users disable ana.garcia                 # signed out now; nothing she did is removed
+pyscan users enable ana.garcia
+```
+
+A one-time password works once: at the first sign-in the person chooses their
+own, and can do nothing else until they have. A role change, a reset or a
+disable reaches the person's open sessions at once from the Users display, and
+within 15 seconds from the command line. The last enabled administrator cannot be
+demoted or disabled.
+
+| Role | May |
+| --- | --- |
+| Viewer | Read everything: alarms, inventory, baseline, captures, reports. Changes nothing |
+| Operator | A viewer who also works the alarms (acknowledge, close, annotate), replays, watches, records and writes reports |
+| Analyst | An operator who also sets the baseline (learn, accept a deviation), the captures, SIEM forwarding and sensor learning |
+| Engineer | An analyst who may also scan and sweep: the only role that puts packets on a network |
+| Administrator | Everything, plus accounts, enrolling and revoking sensors, and the audit log |
+
+Every route of the API names the permission it needs, and a test fails if one
+does not. The page hides what a role cannot do, but the engine is what
+refuses it, with `403` and the permission it needs. The desktop window has no
+accounts: it is the person at its keyboard, with every permission.
+
+#### Single sign-on
+
+A served console can also take sign-ins from the organisation's identity
+provider over OpenID Connect (Entra ID, Okta, Keycloak and the like). Register
+a confidential client with the provider, with the redirect URI `pyscan server`
+prints, then:
+
+```bash
+export PYSCAN_OIDC_CLIENT_SECRET=...            # or --oidc-client-secret-file FILE
+pyscan server --host 10.10.50.20 --allow-host pyscan.plant.example --tls-cert cert.pem --tls-key key.pem \
+    --oidc-issuer https://login.plant.example/realms/ot --oidc-client-id pyscan-console \
+    --oidc-role ot-operators=operator --oidc-role ot-engineers=engineer --oidc-role ot-admins=admin \
+    --oidc-label "Plant ID"
+```
+
+The sign-in page then offers "Sign in with Plant ID". The role comes from the
+groups in the ID token (`--oidc-role-claim` names another claim): the highest
+mapped role wins, and it is read again at every sign-in, so it follows the
+provider. Someone with no mapped group is refused, and the refusal is audited.
+An account is made the first time a person signs in, keyed to the provider's
+subject, not to a name that can be reused. Its password is the provider's
+business: on the Users display such an account can only be disabled.
 
 ### How the local API is protected
 
@@ -406,12 +471,12 @@ HTTP and WebSocket request is checked (`server/security.py`):
 
 - **Loopback, on a random port.** `pyscan desktop` binds 127.0.0.1 and lets the
   system choose the port.
-- **A token for each launch.** It is 256 bits, made fresh on each start, and
-  required on every request. The sign-in link swaps it for an `HttpOnly`,
-  `SameSite=Strict` cookie that serves the page. Every `/api` call must also
-  present the token itself as a `Bearer` header, because a browser attaches a
-  cookie on a page's behalf but never a header. A WebSocket offers the token as
-  a subprotocol.
+- **A secret for each session.** The launch link's token is 256 bits, made
+  fresh on each start. Opening the link, or signing in, makes a session with
+  two secrets: an `HttpOnly`, `SameSite=Strict` cookie that serves the page,
+  and a key the page reads from itself. Every `/api` call must present that
+  key as a `Bearer` header, because a browser attaches a cookie on a page's
+  behalf but never a header. A WebSocket offers the key as a subprotocol.
 - **The `Host` header must name this console.** That defeats DNS rebinding,
   where an attacker's domain is re-pointed at 127.0.0.1.
 - **No CORS.** Another origin can neither read a response nor send the header.
@@ -431,6 +496,40 @@ HTTP and WebSocket request is checked (`server/security.py`):
 - **Device text is inert.** Anything that came off the network is rendered with
   `textContent`, never as HTML. The page's Content Security Policy allows no
   inline script or style, and a test fails if a module uses an HTML sink.
+
+### How sign-in is protected
+
+A served console is reachable by everyone on its network, so its accounts are
+built on the assumption that someone will try them (`server/accounts.py`,
+`server/oidc.py`):
+
+- **Passwords are hashed with scrypt** (N=2^15, r=8, p=1), a salt each, and
+  compared in constant time. The policy follows NIST SP 800-63B: at least 12
+  characters, up to 1,024, no composition rules, and not the account's name.
+- **Nobody picks a password for someone else.** Adding an account or resetting
+  one makes a one-time password from an alphabet without look-alikes. Until
+  the person has chosen their own, their session can do nothing else.
+- **Guessing is slowed down.** After 5 failures for one name in 15 minutes, or
+  20 from one address, each attempt waits, 30 seconds at first and doubling up
+  to 15 minutes. A wrong name and a wrong password get the same answer after
+  the same work, so the answer never says which names exist.
+- **Signing in needs the console's own `Origin`**, so another site cannot sign
+  a browser in to an account of its choosing.
+- **Sessions end.** One is idle for at most 8 hours (a shift) and lasts at most
+  12. They live in memory, so a restart signs everyone out. Signing out,
+  disabling an account, resetting its password or changing its role reaches
+  its open pages and its live updates at once. Every sign-in, refusal and
+  sign-out is in the audit log.
+- **Single sign-on is the authorization code flow with PKCE.** The state lives
+  in its own `HttpOnly` cookie for ten minutes, and the ID token must carry the
+  nonce sent with it. The token's signature is checked against the provider's
+  published keys (RS256 or ES256 only, the key's type matching the algorithm;
+  `none` and shared-secret algorithms are refused), and so are its issuer,
+  audience, expiry and subject. The provider must be `https://`, every answer
+  from it is size-capped, and a key the console has not seen fetches the key
+  set again at most every 10 seconds.
+- **The launch link is the one door that needs no account.** It changes at
+  every start, and is printed only to the server's own output.
 
 ### Sensors at other sites
 
@@ -514,16 +613,16 @@ built on the assumption that someone else can reach the port
 - **A sensor's key never leaves it.** Enrolling makes the key on the sensor
   and sends the console a signing request. The certificate it gets back lasts
   825 days.
-- **Enrollment is a one-time token, issued on purpose.** Issuing one needs the
-  configure permission and a confirmation in the console (`428` until then),
-  and the audit log records it. The token works once, within an hour. The
+- **Enrollment is a one-time token, issued on purpose.** Issuing one needs an
+  administrator and a confirmation in the console (`428` until then), and the
+  audit log records it. The token works once, within an hour. The
   console keeps only a hash of its secret.
 - **The sensor checks the console before it trusts it.** The token carries the
   SHA-256 fingerprint of the console's certificate. The sensor refuses any
   console that does not present exactly that certificate, then checks that its
   issued certificate is for its own key and from the authority it was given.
-- **Revocation is immediate.** Revoking a sensor needs a confirmation and is
-  audited. Its open link is closed, and its certificate is refused from then
+- **Revocation is immediate.** Revoking a sensor needs an administrator and a
+  confirmation, and is audited. Its open link is closed, and its certificate is refused from then
   on: the console checks every connection against the sensors it still
   trusts, by certificate fingerprint.
 - **Everything a sensor sends is checked.** Frames have a length prefix, with a
@@ -543,7 +642,7 @@ built on the assumption that someone else can reach the port
   The only connection it makes is its own, out to the console.
 
 Not done yet: certificate renewal (a sensor is enrolled again before its
-825 days are up), and accounts and roles, which come with the next milestone.
+825 days are up).
 
 ### Live capture and Npcap
 
@@ -970,24 +1069,27 @@ src/pyscan/
 │   └── output/                    theme (the shared look) · table · json · csv · network_*
 │                                  packet_table · alert_console · baseline_table
 │                                  incident_report · siem · sniff_tui · monitor_tui
-├── cli/                        main (Typer) · sensor (enroll, run, status) · banner
+├── cli/                        main (Typer) · sensor (enroll, run, status) · users · banner
 └── server/                     the console: a second front end over the same core
     ├── config.py                  one instance: mode, data folder, the names it answers to
-    ├── security.py                ★ Host, Origin and token, checked on every request
+    ├── security.py                ★ Host, Origin and session, checked on every request
+    ├── accounts.py                ★ accounts, roles and permissions, passwords, sessions, throttling
+    ├── oidc.py                    ★ single sign-on: discovery, PKCE, the ID token's signature and claims
     ├── api.py                     the routes under /api/v1, and the event WebSocket
     ├── engine.py                  the use cases: runs, alarms, learning, consent plans, the audit
     ├── jobs.py · events.py        long work on threads; live updates for each client
     ├── store.py                   SQLite, versioned schema: runs, alarms, timeline, assets and
     │                              their changes, baseline versions, reports, audit, sensors
-    │                              and their enrollments; every row carries its site
+    │                              and their enrollments, accounts; every row carries its site
     ├── captures.py                the captures on file, paged without loading them
     ├── siem_hub.py                SIEM destinations, open for the console's lifetime
     ├── sensors.py                 ★ the sensor listener: enrollment, sessions, revocation, sites
     ├── views.py                   how rows leave the console: device text made inert
     ├── system.py                  what this computer can capture with, Npcap included
     ├── runner.py · desktop.py     uvicorn on a bound socket; the pywebview window
-    └── static/                    index.html · console.css · app.js · js/ (api, dom, transmit,
-                                   deviations, sites, markdown) · js/screens/ (one module per screen)
+    └── static/                    index.html · login.html · console.css · app.js · js/ (api, dom,
+                                   account, login, transmit, deviations, sites, markdown) ·
+                                   js/screens/ (one module per screen)
 
 packaging/                      pyscan.spec and the entry point frozen into pyscan.exe
 rust/pyscan_capture/            optional capture core, its own wheel: libpcap on a Rust thread
@@ -1188,8 +1290,8 @@ Every push and pull request runs the full set:
 | --- | --- | --- |
 | Lint | ruff (`E,F,I,UP,B,SIM,C4`) | style, bug patterns, modern idiom |
 | Types | **mypy `--strict`** | the whole `src/` tree, no escapes |
-| Tests | pytest · cargo test | **743 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13; 36 Rust tests for the capture core |
-| Coverage | pytest-cov | **93%**, gated — the build fails below 85% |
+| Tests | pytest · cargo test | **850 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13; 36 Rust tests for the capture core |
+| Coverage | pytest-cov | **94%**, gated — the build fails below 85% |
 | Static analysis | bandit | insecure API use |
 | Semantic analysis | CodeQL | injection and taint flow, weekly as well as per-push |
 | Dependencies | pip-audit | known CVEs |

@@ -7,6 +7,7 @@ connect scan of a local listener, and SIEM events to a local collector.
 
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -97,7 +98,7 @@ def test_the_right_token_is_let_in(client: TestClient) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["version"] and body["mode"] == "desktop"
-    assert body["schema"] == 3 and body["sites"] == ["local"] and body["sensors"] is None
+    assert body["schema"] == 4 and body["sites"] == ["local"] and body["sensors"] is None
     assert "Modbus" in body["captures"]["protocols"] and body["captures"]["local_files"] is True
 
 
@@ -142,12 +143,19 @@ def test_the_page_needs_a_signed_in_session(engine: Engine) -> None:
 
         page = browser.get("/")
         assert page.status_code == 200
-        assert f'content="{engine.config.token}"' in page.text
+        # The page gets its session's own key, never the per-launch token.
+        assert engine.config.token not in page.text
+        key = re.search(r'name="pyscan-key" content="([^"]+)"', page.text)
+        assert key is not None
         script = browser.get("/static/app.js")
         assert script.status_code == 200
         assert script.headers["cache-control"] == "no-cache"  # an upgrade never mixes old and new modules
-        # The session cookie opens the page, never the API: that needs the token itself.
+        # The session cookie opens the page, never the API: that needs the key, sent as a header.
         assert browser.get("/api/v1/status").status_code == 401
+        assert browser.get("/api/v1/status", headers={"Authorization": f"Bearer {key[1]}"}).status_code == 200
+        # The desktop window has no accounts and no sign-in page.
+        assert browser.get("/api/v1/session", headers={"Authorization": f"Bearer {key[1]}"}).json()["accounts"] is False
+        assert browser.get("/login").status_code == 404
 
 
 def test_every_response_carries_the_security_headers(client: TestClient) -> None:

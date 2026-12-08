@@ -120,7 +120,7 @@ export default {
           h("div", { class: "plate-head" }, h("h3", { id: "baseline-deviations" }, "Deviations to review"), deviationCount),
           deviationList)),
       h("div", { class: "stack" },
-        h("section", { class: "plate", "aria-labelledby": "baseline-learn" },
+        h("section", { class: "plate", "aria-labelledby": "baseline-learn", "data-needs": "configure" },
           h("div", { class: "plate-head" }, h("h3", { id: "baseline-learn" }, "Learn"), source),
           h("div", { class: "stack" },
             captureFields, wireFields, sensorFields, field("Note", note),
@@ -293,7 +293,7 @@ export default {
 
     function deviationItem(alert) {
       const about = `deviation-${alert.id}-summary`;
-      const accept = h("button", { type: "button", class: "small", "aria-describedby": about }, "Accept");
+      const accept = h("button", { type: "button", class: "small", "aria-describedby": about, "data-needs": "configure" }, "Accept");
       // aria-disabled, not disabled: a disabled button drops the focus, and the list
       // needs it to know where the operator was when the item goes.
       accept.addEventListener("click", async () => {
@@ -324,8 +324,8 @@ export default {
           h("div", { class: "alarm-more" }, "ATT&CK ", h("b", {}, alert.technique))),
         h("div", { class: "alarm-actions" },
           accept,
-          alert.state === "new" ? h("button", { type: "button", class: "small", "aria-describedby": about, onclick: () => move("acknowledged") }, "Acknowledge") : null,
-          h("button", { type: "button", class: "small", "aria-describedby": about, onclick: () => move("closed") }, "Close")));
+          alert.state === "new" ? h("button", { type: "button", class: "small", "aria-describedby": about, "data-needs": "operate", onclick: () => move("acknowledged") }, "Acknowledge") : null,
+          h("button", { type: "button", class: "small", "aria-describedby": about, "data-needs": "operate", onclick: () => move("closed") }, "Close")));
     }
 
     function drawDeviations() {
@@ -502,7 +502,7 @@ export default {
     });
 
     function drawProgress(p) {
-      const stop = h("button", { type: "button", class: "small" }, "Stop");
+      const stop = h("button", { type: "button", class: "small", "data-needs": "operate" }, "Stop");
       stop.addEventListener("click", async () => {
         stop.disabled = true;
         try {

@@ -1,0 +1,268 @@
+// Users: who may sign in to this served console, and what each may do.
+//
+// For administrators. Adding an account or resetting a password makes a
+// one-time password, shown here once: the person chooses their own at their
+// first sign-in. A role change, a disable or a reset reaches the person's open
+// sessions at once. Accounts from the identity provider take their role from
+// it; here they can only be disabled.
+
+import { del, get, on, patch, post } from "../api.js";
+import { roleWord } from "../account.js";
+import { ago, confirm, count, dateTime, empty, field, h, problem, replace, select, toast } from "../dom.js";
+
+const ROLE_ORDER = ["viewer", "operator", "analyst", "engineer", "admin"];
+
+// "an operator", "an administrator", "a viewer".
+function aRole(role) {
+  const word = roleWord(role).toLowerCase();
+  return `${/^[aeiou]/.test(word) ? "an" : "a"} ${word}`;
+}
+
+async function copy(text, node) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Copied the one-time password.");
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    node.focus();
+    toast("The clipboard is not available here: the password is selected, press Ctrl+C to copy it.", "problem");
+  }
+}
+
+// A one-time password, shown once, with what to do with it.
+function secretBox(user, password, onDone) {
+  const secret = h("code", { class: "secret", tabindex: "0", "aria-label": `One-time password for ${user.name}` }, password);
+  return h("div", { class: "issued stack" },
+    h("p", {}, h("b", {}, `One-time password for ${user.name}`), ": give it to them in person or over a channel you trust. It works once; they choose their own password when they sign in. It is not shown again."),
+    secret,
+    h("div", { class: "row" },
+      h("button", { type: "button", onclick: () => copy(password, secret) }, "Copy"),
+      h("button", { type: "button", class: "quiet", onclick: onDone }, "Done, hide it")));
+}
+
+export default {
+  id: "users",
+  title: "Users",
+  needs: "manage",
+  accounts: true, // a served console only: the desktop window is the person at its keyboard
+  mount(root, { me }) {
+    const view = { users: [] };
+    const offs = [];
+    const roles = me.roles ?? [];
+    const words = Object.fromEntries(roles.map((r) => [r.role, r.words]));
+
+    const figures = h("div", { class: "figures" });
+    root.append(h("div", { class: "display-head" },
+      h("div", {},
+        h("h1", {}, "Users"),
+        h("p", {}, "Who may sign in to this console, and what each may do. A change reaches the person's open sessions at once.")),
+      figures));
+
+    const list = h("div");
+    const issued = h("div", { "aria-live": "polite" });
+    const name = h("input", { id: "user-name", maxlength: "64", placeholder: "e.g. ana.garcia", autocomplete: "off", spellcheck: "false", autocapitalize: "none" });
+    const role = select(ROLE_ORDER.map((r) => [r, roleWord(r)]), "operator", { id: "user-role" });
+    const roleHint = h("span", { class: "hint" });
+    const add = h("button", { type: "button", class: "primary" }, "Add the account");
+    const added = h("div", { "aria-live": "polite" });
+
+    root.append(h("div", { class: "grid-main-side" },
+      h("div", { class: "stack" },
+        h("section", { class: "plate", "aria-labelledby": "users-list" },
+          h("div", { class: "plate-head" }, h("h3", { id: "users-list" }, "Accounts")),
+          issued, list)),
+      h("div", { class: "stack" },
+        h("section", { class: "plate", "aria-labelledby": "users-add" },
+          h("div", { class: "plate-head" }, h("h3", { id: "users-add" }, "Add an account")),
+          h("div", { class: "stack" },
+            field("Account name", name, "Letters, digits, dot, dash, underscore and @"),
+            h("label", { class: "field" }, h("span", {}, "Role"), role, roleHint),
+            h("div", { class: "row" }, add),
+            added)),
+        h("section", { class: "plate", "aria-labelledby": "users-roles" },
+          h("div", { class: "plate-head" }, h("h3", { id: "users-roles" }, "Roles")),
+          h("dl", { class: "facts roles" },
+            roles.map((r) => [h("dt", {}, roleWord(r.role)), h("dd", {}, r.words)]))))));
+
+    const showRoleHint = () => {
+      roleHint.textContent = words[role.value] ?? "";
+    };
+    role.addEventListener("change", showRoleHint);
+    showRoleHint();
+
+    // -- drawing ------------------------------------------------------------------
+    function drawFigures() {
+      const enabled = view.users.filter((u) => !u.disabled_at);
+      const signedIn = view.users.reduce((sum, u) => sum + (u.signed_in ?? 0), 0);
+      const admins = enabled.filter((u) => u.role === "admin").length;
+      replace(figures,
+        h("div", {}, h("span", { class: "figure" }, count(enabled.length)), h("span", { class: "label" }, "Enabled accounts")),
+        h("div", {}, h("span", { class: "figure" }, count(signedIn)), h("span", { class: "label" }, "Sessions open")),
+        h("div", {}, h("span", { class: "figure" }, count(admins)), h("span", { class: "label" }, admins === 1 ? "Administrator" : "Administrators")));
+    }
+
+    function stateText(u) {
+      if (u.disabled_at) return h("span", { class: "error-text" }, `Disabled ${dateTime(u.disabled_at)} UTC${u.disabled_by ? ` by ${u.disabled_by}` : ""}`);
+      if (u.must_change) return h("span", { class: "muted" }, "Has not chosen a password yet");
+      return u.signed_in ? `Signed in (${count(u.signed_in)})` : "Enabled";
+    }
+
+    function roleCell(u, about) {
+      if (u.source === "sso") {
+        return h("span", { title: "Set by the identity provider at each sign-in" }, roleWord(u.role), h("div", { class: "hint" }, "from the identity provider"));
+      }
+      const picker = select(ROLE_ORDER.map((r) => [r, roleWord(r)]), u.role, { class: "small-select", "aria-describedby": about, "aria-label": `Role of ${u.name}`, dataset: { focus: `role-${u.id}` } });
+      picker.addEventListener("change", () => changeRole(u, picker));
+      return picker;
+    }
+
+    function draw() {
+      drawFigures();
+      if (!view.users.length) {
+        replace(list, empty("No accounts yet", "Add the first one on the right. You are signed in with the launch link, which stays the way back in for whoever can read the server's output."));
+        return;
+      }
+      const focus = list.contains(document.activeElement) ? document.activeElement.dataset.focus : undefined;
+      const rows = view.users.map((u) => {
+        const about = `user-${u.id}-name`;
+        const mine = u.id === me.user_id;
+        return h("tr", { class: u.disabled_at ? "retired" : "" },
+          h("td", {},
+            h("span", { class: "alarm-route", id: about }, u.name, mine ? h("span", { class: "muted" }, " (you)") : null),
+            u.display && u.display !== u.name ? h("div", { class: "hint" }, u.display) : null),
+          h("td", {}, roleCell(u, about)),
+          h("td", {}, u.source === "sso" ? "Identity provider" : "Password"),
+          h("td", { title: u.last_login ? `${dateTime(u.last_login)} UTC` : "" }, u.last_login ? ago(u.last_login) : "Never"),
+          h("td", {}, stateText(u)),
+          h("td", { class: "row-actions" },
+            u.source === "local" ? h("button", { type: "button", class: "small", "aria-describedby": about, dataset: { focus: `reset-${u.id}` }, onclick: () => reset(u) }, "Reset password") : null,
+            u.signed_in && !mine ? h("button", { type: "button", class: "small quiet", "aria-describedby": about, dataset: { focus: `out-${u.id}` }, onclick: () => signOutEverywhere(u) }, "Sign out") : null,
+            h("button", { type: "button", class: "small quiet", "aria-describedby": about, dataset: { focus: `toggle-${u.id}` }, onclick: () => setDisabled(u, !u.disabled_at) }, u.disabled_at ? "Enable" : "Disable")));
+      });
+      replace(list, h("div", { class: "table-wrap" }, h("table", {},
+        h("caption", { class: "visually-hidden" }, "Accounts"),
+        h("thead", {}, h("tr", {},
+          ["Name", "Role", "Signs in with", "Last sign-in", "State"].map((t) => h("th", { scope: "col" }, t)),
+          h("th", { scope: "col" }, h("span", { class: "visually-hidden" }, "Actions")))),
+        h("tbody", {}, rows))));
+      if (focus) list.querySelector(`[data-focus="${CSS.escape(focus)}"]`)?.focus();
+    }
+
+    async function load() {
+      try {
+        view.users = await get("/users");
+        draw();
+      } catch (error) {
+        problem(error);
+      }
+    }
+
+    // -- actions ------------------------------------------------------------------------
+    async function changeRole(u, picker) {
+      const chosen = picker.value;
+      const ok = await confirm({
+        title: `Make ${u.name} ${aRole(chosen)}?`,
+        body: h("div", { class: "stack" },
+          h("p", {}, words[chosen] ?? ""),
+          h("p", { class: "muted" }, `Now: ${roleWord(u.role)}. The change reaches ${u.name}'s open sessions at once and is recorded in the audit log.`)),
+        confirmLabel: "Change the role",
+      });
+      if (!ok) {
+        picker.value = u.role;
+        return;
+      }
+      try {
+        const user = await patch(`/users/${u.id}`, { role: chosen });
+        toast(`${user.name} is now ${roleWord(user.role).toLowerCase()}.`);
+      } catch (error) {
+        picker.value = u.role;
+        problem(error);
+      }
+      load();
+    }
+
+    async function setDisabled(u, disabled) {
+      if (disabled) {
+        const mine = u.id === me.user_id;
+        const ok = await confirm({
+          title: `Disable ${u.name}?`,
+          body: h("p", {}, mine
+            ? "This is your own account: you are signed out now and cannot sign in again until another administrator enables it."
+            : `${u.name} is signed out now and cannot sign in until the account is enabled again. Nothing they did is removed.`),
+          confirmLabel: "Disable",
+        });
+        if (!ok) return;
+      }
+      try {
+        const user = await patch(`/users/${u.id}`, { disabled });
+        toast(disabled ? `${user.name} is disabled.` : `${user.name} is enabled.`);
+      } catch (error) {
+        problem(error);
+      }
+      load();
+    }
+
+    async function reset(u) {
+      const ok = await confirm({
+        title: `Reset ${u.name}'s password?`,
+        body: h("p", {}, `${u.name} gets a new one-time password, and any session they have open ends now. Their old password stops working.`),
+        confirmLabel: "Reset password",
+      });
+      if (!ok) return;
+      try {
+        const answer = await post(`/users/${u.id}/password`);
+        replace(issued, secretBox(answer.user, answer.password, () => replace(issued)));
+        issued.querySelector(".secret")?.focus();
+      } catch (error) {
+        problem(error);
+      }
+      load();
+    }
+
+    async function signOutEverywhere(u) {
+      try {
+        const { closed } = await del(`/users/${u.id}/sessions`);
+        toast(`${u.name} is signed out (${count(closed)} ${closed === 1 ? "session" : "sessions"}).`);
+      } catch (error) {
+        problem(error);
+      }
+      load();
+    }
+
+    async function addAccount() {
+      const wanted = name.value.trim();
+      if (!wanted) {
+        name.setAttribute("aria-invalid", "true");
+        name.focus();
+        return;
+      }
+      name.removeAttribute("aria-invalid");
+      add.disabled = true;
+      try {
+        const answer = await post("/users", { name: wanted, role: role.value });
+        name.value = "";
+        replace(added, secretBox(answer.user, answer.password, () => replace(added)));
+        added.querySelector(".secret")?.focus();
+        load();
+      } catch (error) {
+        name.setAttribute("aria-invalid", "true");
+        problem(error);
+      } finally {
+        add.disabled = false;
+      }
+    }
+
+    add.addEventListener("click", addAccount);
+    name.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") addAccount();
+    });
+
+    offs.push(on("users", load), on("resync", load));
+    load();
+    return () => offs.forEach((off) => off());
+  },
+};

@@ -7,6 +7,7 @@ import { invalid, meter, numberOrNull, resultsTable, runPicker, techniqueOptions
 export default {
   id: "scan",
   title: "Scan",
+  needs: "transmit", // left off the bar for roles without it
   mount(root, { params }) {
     const view = { runs: [], run: null, mode: "list", techniques: [] };
     const offs = [];

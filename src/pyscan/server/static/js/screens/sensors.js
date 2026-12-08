@@ -104,7 +104,7 @@ export default {
             h("span", { class: "muted" }, "Each works once, within an hour")),
           pending)),
       h("div", { class: "stack" },
-        h("section", { class: "plate", "aria-labelledby": "sensors-add" },
+        h("section", { class: "plate", "aria-labelledby": "sensors-add", "data-needs": "manage" },
           h("div", { class: "plate-head" }, h("h3", { id: "sensors-add" }, "Add a sensor")),
           h("div", { class: "stack" },
             field("Sensor name", name, "Letters, digits, dot, dash and underscore"),
@@ -180,8 +180,8 @@ export default {
           row.nodes[0].className = s.state === "revoked" ? "retired" : "";
           replace(stateCell, stateBadge(s.state));
           replace(actionsCell, s.state === "revoked" ? null : [
-            live ? h("button", { type: "button", class: "small", "aria-describedby": about, dataset: { focus: `learn-${s.id}` }, onclick: (event) => learn(row.sensor, event.currentTarget) }, "Learn") : null,
-            h("button", { type: "button", class: "small quiet", "aria-describedby": about, dataset: { focus: `revoke-${s.id}` }, onclick: (event) => revoke(row.sensor, event.currentTarget) }, "Revoke"),
+            live ? h("button", { type: "button", class: "small", "aria-describedby": about, dataset: { focus: `learn-${s.id}`, needs: "configure" }, onclick: (event) => learn(row.sensor, event.currentTarget) }, "Learn") : null,
+            h("button", { type: "button", class: "small quiet", "aria-describedby": about, dataset: { focus: `revoke-${s.id}`, needs: "manage" }, onclick: (event) => revoke(row.sensor, event.currentTarget) }, "Revoke"),
           ]);
         }
         activityCell.textContent = activity(s);
@@ -256,7 +256,7 @@ export default {
               h("td", {}, `${dateTime(t.created_at)} UTC by ${t.created_by}`),
               expires,
               h("td", { class: "row-actions" },
-                h("button", { type: "button", class: "small quiet", dataset: { focus: `cancel-${t.id}` }, "aria-label": `Cancel the token for ${t.name} at ${t.site}`, onclick: () => cancel(t) }, "Cancel")));
+                h("button", { type: "button", class: "small quiet", dataset: { focus: `cancel-${t.id}`, needs: "manage" }, "aria-label": `Cancel the token for ${t.name} at ${t.site}`, onclick: () => cancel(t) }, "Cancel")));
           })))));
       }
       for (const t of tokens) tokenExpiry.get(t.id).textContent = `in ${duration(Math.max(0, Math.round(t.expires_at - Date.now() / 1000)))}`;

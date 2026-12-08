@@ -69,6 +69,23 @@ def _concrete_address(bind: str) -> str | None:
 
 
 @dataclass(frozen=True, slots=True)
+class OidcConfig:
+    """Single sign-on through the organisation's OpenID Connect identity provider.
+
+    `role_map` pairs a value of the `role_claim` claim (a group, usually) with a
+    role at this console; someone holding none of the mapped values is refused.
+    """
+
+    issuer: str
+    client_id: str
+    client_secret: str = field(repr=False)
+    role_map: tuple[tuple[str, str], ...] = ()
+    role_claim: str = "groups"
+    label: str = "your organisation"
+    scopes: str = "openid profile email"
+
+
+@dataclass(frozen=True, slots=True)
 class ServerConfig:
     """One running console.
 
@@ -94,6 +111,8 @@ class ServerConfig:
     sensor_bind: str | None = None
     sensor_port: int | None = None
     sensor_address: str | None = None  # the address an enrollment token names; derived from the bind if None
+    # Single sign-on for a served console: None signs in with passwords only.
+    oidc: OidcConfig | None = None
 
     @property
     def scheme(self) -> str:
@@ -127,9 +146,23 @@ class ServerConfig:
         return self.mode is Mode.DESKTOP
 
     @property
+    def accounts(self) -> bool:
+        """Whether people sign in with their own accounts and roles.
+
+        A served console is reached by several people, so it has accounts; the
+        desktop window has one person, the one at the keyboard.
+        """
+        return self.mode is Mode.SERVER
+
+    @property
     def base_url(self) -> str:
         host = self.extra_hosts[0] if self.extra_hosts else _concrete_address(self.bind) or LOOPBACK
         return f"{self.scheme}://{host}:{self.port}"
+
+    @property
+    def redirect_uri(self) -> str:
+        """Where the identity provider sends a browser back: what to register with it."""
+        return f"{self.base_url}/sso/callback"
 
     @property
     def launch_url(self) -> str:

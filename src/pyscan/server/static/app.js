@@ -2,6 +2,7 @@
 // Each display is a module in js/screens; this file only routes between them
 // and keeps the three always-visible strips current.
 
+import { accountChip, applyPermissions, can, changePassword } from "./js/account.js";
 import { connect, get, link, on, post } from "./js/api.js";
 import { PRIORITIES, SHAPE, WORD, clock, count, h, plural, problem, replace, severityBadge, toast } from "./js/dom.js";
 import { routeText } from "./js/deviations.js";
@@ -12,7 +13,14 @@ const shell = {
   banner: null,
   current: null,
   cleanup: null,
+  me: null, // who is signed in: name, role, permissions
 };
+
+// A display a role cannot use is left off the bar: Scan for a viewer, Users for all but administrators.
+function allowed(screen) {
+  if (screen.accounts && !shell.me?.accounts) return false;
+  return !screen.needs || can(shell.me, screen.needs);
+}
 
 // -- routing -----------------------------------------------------------------
 function parseHash() {
@@ -27,7 +35,7 @@ export function navigate(id, params = {}) {
 
 function show() {
   const { id, params } = parseHash();
-  const screen = SCREENS.find((s) => s.id === id) ?? SCREENS[0];
+  const screen = SCREENS.find((s) => s.id === id && allowed(s)) ?? SCREENS[0];
   if (shell.cleanup) {
     try {
       shell.cleanup();
@@ -43,7 +51,7 @@ function show() {
     if (a.dataset.id === screen.id) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
-  shell.cleanup = screen.mount(main, { params, navigate, shell, refreshBanner, refreshStatus }) ?? null;
+  shell.cleanup = screen.mount(main, { params, navigate, shell, me: shell.me, refreshBanner, refreshStatus }) ?? null;
 }
 
 // Alt+1 to Alt+9, then Alt+0 for the tenth display, as on a keyboard's number row; none past that.
@@ -52,9 +60,11 @@ function displayKey(index) {
   return index === 9 ? "0" : String(index + 1);
 }
 
+// A display keeps its key whoever is signed in, so Alt+7 is always Scan; a key for a display left off does nothing.
 function buildNav() {
   const list = document.querySelector("#displays ul");
   SCREENS.forEach((screen, index) => {
+    if (!allowed(screen)) return;
     const key = displayKey(index);
     list.append(
       h("li", {},
@@ -66,7 +76,7 @@ function buildNav() {
   document.addEventListener("keydown", (event) => {
     if (!event.altKey || event.ctrlKey || event.metaKey) return;
     const index = event.key === "0" ? 9 : Number(event.key) - 1;
-    if (Number.isInteger(index) && SCREENS[index]) {
+    if (Number.isInteger(index) && SCREENS[index] && allowed(SCREENS[index])) {
       event.preventDefault();
       navigate(SCREENS[index].id);
     }
@@ -114,7 +124,7 @@ function drawBanner() {
     replace(box, h("span", { class: "newest-quiet" }, "No unacknowledged alarms"));
     return;
   }
-  const ack = h("button", { type: "button", class: "small" }, "Acknowledge");
+  const ack = h("button", { type: "button", class: "small", dataset: { needs: "operate" } }, "Acknowledge");
   ack.addEventListener("click", async () => {
     ack.disabled = true;
     try {
@@ -198,7 +208,7 @@ function drawJobs() {
   replace(
     box,
     jobs.map((job) => {
-      const stop = h("button", { type: "button", class: "small", "aria-label": `Stop ${KIND[job.kind] ?? job.kind} ${job.id}` }, "Stop");
+      const stop = h("button", { type: "button", class: "small", dataset: { needs: "operate" }, "aria-label": `Stop ${KIND[job.kind] ?? job.kind} ${job.id}` }, "Stop");
       stop.addEventListener("click", async () => {
         stop.disabled = true;
         try {
@@ -212,8 +222,56 @@ function drawJobs() {
   );
 }
 
+// -- who is signed in -----------------------------------------------------------
+// The session has ended (signed out, disabled, timed out): the page goes back to
+// "/", which a served console answers with its sign-in page. Once only within a
+// few seconds, so a console that keeps refusing cannot make the page loop.
+function signedOut() {
+  const last = Number(sessionStorage.getItem("pyscan.signedout") ?? 0);
+  if (Date.now() - last < 10000) {
+    toast("This window is no longer signed in. Open the console again to sign in.", "problem");
+    return;
+  }
+  try {
+    sessionStorage.setItem("pyscan.signedout", String(Date.now()));
+  } catch {
+    // No storage here: go anyway.
+  }
+  window.location.replace("/");
+}
+
+// An account changed somewhere: when it is this session's, the page follows (a new role, new displays).
+async function recheck() {
+  try {
+    const me = await get("/session");
+    if (me.permissions.join() !== shell.me.permissions.join() || me.must_change !== shell.me.must_change) {
+      window.location.reload();
+    }
+  } catch {
+    // A 401 here is handled by signedOut.
+  }
+}
+
 // -- start -------------------------------------------------------------------
-function start() {
+async function start() {
+  on("signedout", signedOut);
+  try {
+    shell.me = await get("/session");
+  } catch (error) {
+    problem(error);
+    return null;
+  }
+  if (shell.me.must_change) {
+    // A one-time password: nothing else is allowed until it is changed.
+    document.getElementById("display").append(h("p", { class: "muted" }, "Choose your password to go on."));
+    if (await changePassword(shell.me, { forced: true })) window.location.reload();
+    return null;
+  }
+  applyPermissions(shell.me);
+  if (shell.me.accounts) {
+    replace(document.getElementById("account"), accountChip(shell.me));
+    on("users", recheck);
+  }
   buildNav();
   window.addEventListener("hashchange", show);
   show();

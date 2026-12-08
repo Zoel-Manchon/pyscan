@@ -178,7 +178,7 @@ export default {
           picker.current?.local === false
             ? h("p", { class: "hint" }, `Seen by a sensor at site ${picker.current.name}. Sensors only listen, and a scan from here would not reach that network.`)
             : h("div", { class: "row" },
-              h("button", { type: "button", class: "quiet", onclick: () => navigate("scan", { target: asset.address }) }, "Scan this address")),
+              h("button", { type: "button", class: "quiet", "data-needs": "transmit", onclick: () => navigate("scan", { target: asset.address }) }, "Scan this address")),
           h("dl", { class: "facts" },
             fact("Role", asset.role ? [asset.role, h("div", { class: "hint" }, asset.role_evidence)] : null, sources.role),
             fact("Device", [identity.vendor, identity.product].filter(Boolean).join(" "), sources.identity),

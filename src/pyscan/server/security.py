@@ -12,36 +12,61 @@ turn those requests away.
 2. Origin. When a browser sends one, it must be this console's own. A
    cross-site WebSocket always carries an Origin, so this alone stops
    cross-site WebSocket hijacking; CORS is never enabled, so no other origin
-   can read a response or send the custom header below.
-3. The per-launch token, required on everything:
-   - `/auth?token=...` is the one way in: it checks the token, sets an
-     HttpOnly, SameSite=Strict session cookie and redirects to the console;
-   - the page and its static files need that cookie (or the token);
-   - every `/api` request needs the token itself, in `Authorization: Bearer`.
-     A cookie alone is not enough there, because a cookie is sent on a
-     page's behalf and a header is not;
-   - a WebSocket offers the token as a subprotocol (`bearer.<token>`), since
+   can read a response or send the custom header below. Signing in with a
+   password needs an Origin, so no other site can sign a browser in either.
+3. A session, required on everything else:
+   - `/auth?token=...`, the link pyscan prints, opens one with the per-launch
+     token. In the desktop window that is the person at the keyboard; on a
+     served console it is the way in for whoever can read the server's
+     output, to make the first accounts and to get back in.
+   - On a served console, people sign in at `/login` with a password, or
+     through the organisation's identity provider (`oidc.py`).
+   - Either way the browser gets an HttpOnly, SameSite=Strict cookie for the
+     page, and the page gets the session's own key from a meta tag, which only
+     a page holding the cookie, on this origin, can read.
+   - Every `/api` request needs that key, or the per-launch token, in
+     `Authorization: Bearer`. A cookie alone is not enough there, because a
+     cookie is sent on a page's behalf and a header is not.
+   - A WebSocket offers the key as a subprotocol (`bearer.<key>`), since
      browsers cannot set headers on one.
-   The page learns the token from a meta tag in the HTML, which only a page
-   holding the session cookie, on this origin, can read.
 
-Each request that passes carries a `Principal`. Today there is one, the local
-operator, with every permission; sign-in and roles in a later milestone
-replace `TokenAuthenticator` and keep every route as it is.
+Each request that passes carries a `Principal`, and every route names the
+permission it needs (`api.py`); the role an account holds decides which
+permissions its principal has (`accounts.py`).
 """
 
 from __future__ import annotations
 
 import hmac
-import secrets
 from collections.abc import Awaitable, Callable, MutableMapping
-from dataclasses import dataclass, field
-from enum import StrEnum
 from http.cookies import SimpleCookie
 from typing import Any
 
+from pyscan.server.accounts import (
+    LAUNCH_ADMIN,
+    LOCAL_OPERATOR,
+    Accounts,
+    Permission,
+    Principal,
+    Role,
+    Session,
+    Sessions,
+)
 from pyscan.server.config import ServerConfig
 from pyscan.server.store import Actor
+
+__all__ = [
+    "LOCAL_OPERATOR",
+    "SUBPROTOCOL",
+    "Authenticator",
+    "Guard",
+    "Headers",
+    "Permission",
+    "Principal",
+    "Role",
+    "actor_of",
+    "content_security_policy",
+]
 
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
@@ -52,55 +77,63 @@ ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 SUBPROTOCOL = "pyscan.v1"
 BEARER_PROTOCOL = "bearer."
 AUTH_PATH = "/auth"
+LOGIN_PATH = "/login"
+SESSION_PATH = "/api/v1/session"
+NOBODY = Principal("nobody", frozenset())
 
-
-class Permission(StrEnum):
-    VIEW = "view"  # read anything
-    OPERATE = "operate"  # acknowledge alarms, write notes, replay, record, reports
-    TRANSMIT = "transmit"  # scan and sweep: put packets on someone's network
-    CONFIGURE = "configure"  # SIEM destinations, the baseline, captures
-
-
-@dataclass(frozen=True, slots=True)
-class Principal:
-    name: str
-    permissions: frozenset[Permission] = field(default_factory=lambda: frozenset(Permission))
-
-    def can(self, permission: Permission) -> bool:
-        return permission in self.permissions
-
-
-LOCAL_OPERATOR = Principal("local operator")
+# What a browser that is not signed in may fetch: the sign-in page and what it needs.
+PUBLIC_PAGES = frozenset({LOGIN_PATH, "/static/js/login.js", "/static/console.css", "/static/icon.svg", "/sso",
+                          "/sso/callback"})
 
 
 def actor_of(scope: Scope) -> Actor:
     principal: Principal = scope.get("state", {}).get("principal", LOCAL_OPERATOR)
+    return Actor(principal.name, remote_of(scope))
+
+
+def remote_of(scope: Scope) -> str:
     client = scope.get("client")
-    remote = str(client[0]) if client else "local"
-    return Actor(principal.name, remote)
+    return str(client[0]) if client else "local"
 
 
-class TokenAuthenticator:
-    """The per-launch token, and the session cookie it buys."""
+class Authenticator:
+    """The per-launch token, the sessions people have signed in to, and the cookie that names one."""
 
-    def __init__(self, token: str, port: int) -> None:
-        self._token = token
-        self._session = secrets.token_urlsafe(32)
+    def __init__(self, config: ServerConfig, accounts: Accounts | None = None) -> None:
+        self._token = config.token
+        self.accounts = accounts if config.accounts else None
+        self.sessions = accounts.sessions if accounts is not None else Sessions()
+        # The launch link is the person at the keyboard in the window, an administrator on a served console.
+        self.launch = LAUNCH_ADMIN if config.accounts else LOCAL_OPERATOR
         # Cookies ignore ports, so two consoles on one machine need two names.
-        self.cookie = f"pyscan_session_{port}"
+        self.cookie = f"pyscan_session_{config.port}"
+        self.secure = config.tls
 
     def token_ok(self, candidate: str | None) -> bool:
         return candidate is not None and hmac.compare_digest(candidate.encode(), self._token.encode())
 
-    def session_ok(self, candidate: str | None) -> bool:
-        return candidate is not None and hmac.compare_digest(candidate.encode(), self._session.encode())
+    def open_launch(self, remote: str) -> Session:
+        """A session for whoever opened the launch link; the window's never times out."""
+        return self.sessions.open(self.launch, remote, lasting=self.accounts is None)
 
-    @property
-    def session(self) -> str:
-        return self._session
+    def by_key(self, candidate: str | None) -> tuple[Principal, Session | None] | None:
+        """Who a bearer credential is: the per-launch token, or a session's key."""
+        if self.token_ok(candidate):
+            return self.launch, None
+        session = self._current(self.sessions.by_key(candidate))
+        return (session.principal, session) if session is not None else None
 
-    def principal(self) -> Principal:
-        return LOCAL_OPERATOR
+    def by_cookie(self, candidate: str | None) -> Session | None:
+        return self._current(self.sessions.by_cookie(candidate))
+
+    def alive(self, session: Session) -> bool:
+        """Whether a session may still watch the console: what an open WebSocket asks now and then."""
+        return self._current(session) is not None and self.sessions.alive(session)
+
+    def _current(self, session: Session | None) -> Session | None:
+        if session is None or self.accounts is None:
+            return session
+        return self.accounts.current(session)
 
 
 def _headers(scope: Scope) -> dict[str, str]:
@@ -138,9 +171,9 @@ def _offered_token(headers: dict[str, str]) -> str | None:
 
 
 class Guard:
-    """ASGI middleware: Host, Origin and token checks, before any route runs."""
+    """ASGI middleware: Host, Origin and session checks, before any route runs."""
 
-    def __init__(self, app: ASGIApp, config: ServerConfig, auth: TokenAuthenticator) -> None:
+    def __init__(self, app: ASGIApp, config: ServerConfig, auth: Authenticator) -> None:
         self.app = app
         self.config = config
         self.auth = auth
@@ -153,15 +186,17 @@ class Guard:
             await self.app(scope, receive, send)
             return
         headers = _headers(scope)
-        refusal = self._refusal(scope, headers)
+        state = scope.setdefault("state", {})
+        state["principal"] = NOBODY
+        state["session"] = None
+        refusal = self._refusal(scope, headers, state)
         if refusal is not None:
             status, message = refusal
             await _deny(kind, status, message, send)
             return
-        scope.setdefault("state", {})["principal"] = self.auth.principal()
         await self.app(scope, receive, send)
 
-    def _refusal(self, scope: Scope, headers: dict[str, str]) -> tuple[int, str] | None:
+    def _refusal(self, scope: Scope, headers: dict[str, str], state: dict[str, Any]) -> tuple[int, str] | None:
         if headers.get("host", "").lower() not in self._hosts:
             return 421, "This console does not answer to that host name."
         origin = headers.get("origin")
@@ -169,17 +204,43 @@ class Guard:
             return 403, "Requests from other sites are refused."
         path: str = scope.get("path", "")
         if scope["type"] == "websocket":
-            if not self.auth.token_ok(_offered_token(headers)):
-                return 403, "The token is missing or wrong."
+            found = self.auth.by_key(_offered_token(headers))
+            if found is None:
+                return 403, "The session key is missing or wrong."
+            if not found[0].can(Permission.VIEW):
+                return 403, "This session cannot watch the console yet."
+            state["principal"], state["session"] = found
             return None
         if path == AUTH_PATH:
             return None  # the route checks the token it carries
+        accounts = self.auth.accounts is not None
         if path.startswith("/api/"):
-            if not self.auth.token_ok(_bearer(headers)):
-                return 401, "The token is missing or wrong. Open the console from the link pyscan printed."
+            found = self.auth.by_key(_bearer(headers))
+            if found is not None:
+                state["principal"], state["session"] = found
+                return None
+            if accounts and path == f"{SESSION_PATH}/options":
+                return None
+            if accounts and path == SESSION_PATH and scope.get("method") == "POST":
+                # Signing in needs this console's own Origin, so no other site can sign a browser in.
+                return None if origin is not None else (403, "Sign in from the console's own page.")
+            if accounts:
+                return 401, "You are signed out: sign in again."
+            return 401, "The token is missing or wrong. Open the console from the link pyscan printed."
+        session = self.auth.by_cookie(_cookie(headers, self.auth.cookie))
+        if session is not None:
+            state["principal"], state["session"] = session.principal, session
             return None
-        if self.auth.session_ok(_cookie(headers, self.auth.cookie)) or self.auth.token_ok(_bearer(headers)):
+        found = self.auth.by_key(_bearer(headers))
+        if found is not None:
+            state["principal"], state["session"] = found
             return None
+        if accounts and path in PUBLIC_PAGES:
+            return None
+        if accounts and path == "/":
+            return 303, LOGIN_PATH
+        if accounts:
+            return 401, "Sign in at /login first."
         return 401, "Open the console from the link pyscan printed when it started."
 
 
@@ -187,6 +248,12 @@ async def _deny(kind: str, status: int, message: str, send: Send) -> None:
     if kind == "websocket":
         # Closing before accepting makes the server answer the handshake with 403.
         await send({"type": "websocket.close", "code": 1008, "reason": message})
+        return
+    if status == 303:
+        await send({"type": "http.response.start", "status": 303,
+                    "headers": [(b"location", message.encode()), (b"content-length", b"0"),
+                                (b"cache-control", b"no-store"), *SECURITY_HEADERS]})
+        await send({"type": "http.response.body", "body": b""})
         return
     body = message.encode()
     await send(

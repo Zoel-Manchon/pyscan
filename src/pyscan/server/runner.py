@@ -24,7 +24,7 @@ from typing import Any
 import uvicorn
 
 from pyscan.server.api import Console
-from pyscan.server.config import LOOPBACK, Mode, ServerConfig
+from pyscan.server.config import LOOPBACK, Mode, OidcConfig, ServerConfig
 from pyscan.server.engine import Engine
 
 READY_SECONDS = 15.0
@@ -59,11 +59,12 @@ def make_config(
     tls: bool = False,
     sensors: tuple[str, int] | None = None,
     sensor_address: str | None = None,
+    oidc: OidcConfig | None = None,
 ) -> ServerConfig:
     port = int(sock.getsockname()[1])
     return ServerConfig(data_dir=data_dir, port=port, mode=mode, bind=bind_host, extra_hosts=extra_hosts, tls=tls,
                         sensor_bind=sensors[0] if sensors else None, sensor_port=sensors[1] if sensors else None,
-                        sensor_address=sensor_address)
+                        sensor_address=sensor_address, oidc=oidc)
 
 
 def uvicorn_server(console: Console, *, certfile: Path | None = None, keyfile: Path | None = None) -> uvicorn.Server:

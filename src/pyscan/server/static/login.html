@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="dark">
+  <title>Sign in · pyscan</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/console.css">
+  <script type="module" src="/static/js/login.js"></script>
+</head>
+<body class="signin-page">
+  <main class="signin">
+    <div class="signin-ident">
+      <span class="wordmark">pyscan</span>
+      <span class="ident-where">OT network console</span>
+    </div>
+    <form class="plate signin-form" id="signin" novalidate>
+      <h1>Sign in</h1>
+      <label class="field">
+        <span>Account name</span>
+        <input id="signin-name" name="username" autocomplete="username" autocapitalize="none" spellcheck="false"
+               maxlength="64" required autofocus>
+      </label>
+      <label class="field">
+        <span>Password</span>
+        <input id="signin-password" name="password" type="password" autocomplete="current-password" maxlength="1024"
+               required>
+      </label>
+      <p class="error-text" id="signin-message" role="alert"></p>
+      <button class="primary" type="submit">Sign in</button>
+      <div class="signin-sso" id="signin-sso" hidden>
+        <span class="muted">or</span>
+        <a class="button" id="signin-sso-link" href="/sso">Sign in with your organisation</a>
+      </div>
+      <p class="hint">Forgotten your password? An administrator can give you a new one-time password.</p>
+    </form>
+  </main>
+  <noscript><p class="noscript">Signing in to the pyscan console needs JavaScript.</p></noscript>
+</body>
+</html>

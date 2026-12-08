@@ -37,7 +37,7 @@ export default {
       h("div", { class: "stack" },
         h("section", { class: "plate", "aria-labelledby": "siem-list" },
           h("div", { class: "plate-head" }, h("h3", { id: "siem-list" }, "Destinations")), list),
-        h("section", { class: "plate", "aria-labelledby": "siem-add" },
+        h("section", { class: "plate", "aria-labelledby": "siem-add", "data-needs": "configure" },
           h("div", { class: "plate-head" }, h("h3", { id: "siem-add" }, "Add or test a destination")),
           h("div", { class: "row top" },
             h("label", { class: "field spacer" }, h("span", {}, "Destination"), url, urlHint),
@@ -73,8 +73,8 @@ export default {
             h("td", { class: "num" }, count(d.pending)),
             h("td", {}, d.last_sent ? ago(d.last_sent) : "Never"),
             h("td", { class: "row-actions" },
-              h("button", { type: "button", class: "small", onclick: () => setEnabled(d, !d.enabled) }, d.enabled ? "Pause" : "Resume"),
-              h("button", { type: "button", class: "small quiet", onclick: () => remove(d) }, "Remove"))),
+              h("button", { type: "button", class: "small", "data-needs": "configure", onclick: () => setEnabled(d, !d.enabled) }, d.enabled ? "Pause" : "Resume"),
+              h("button", { type: "button", class: "small quiet", "data-needs": "configure", onclick: () => remove(d) }, "Remove"))),
           d.last_error
             ? h("tr", { class: "detail-row" }, h("td", { colspan: "8", class: "error-text" }, d.last_error))
             : null,
