@@ -53,6 +53,7 @@ from pyscan.domain.ports import HostDiscovery, ScanStrategy
 from pyscan.domain.targets import expand_targets
 from pyscan.domain.top_ports import top_ports
 from pyscan.server import system
+from pyscan.server.accounts import Accounts
 from pyscan.server.captures import MAX_PAGE, PROTOCOL_CHOICES, CaptureError, CaptureLibrary, packet_row, protocol_of
 from pyscan.server.config import ServerConfig
 from pyscan.server.errors import ConfirmationRequired, EngineError, NotFound
@@ -173,6 +174,7 @@ class Engine:
         self.started = time.time()
         self.store = Store(config.database, site=config.site, sensor=config.sensor)
         self.bus = EventBus()
+        self.accounts = Accounts(self.store, self.bus)
         self.jobs = JobManager(self.store, self.bus)
         self.captures = CaptureLibrary(self.store, config, self.bus)
         self.siem = SiemHub(self.store, self.bus, allow_files=config.local_paths)

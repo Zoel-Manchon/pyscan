@@ -214,8 +214,8 @@ def test_a_schema_1_database_is_brought_up_to_date(tmp_path: Path, monkeypatch: 
 
     store = Store(path)
     try:
-        assert store.schema_version == SCHEMA_VERSION == 3
-        assert store.sensors() == [] and store.sites() == ["local"]
+        assert store.schema_version == SCHEMA_VERSION == 4
+        assert store.sensors() == [] and store.sites() == ["local"] and store.count_users() == 0
         (old,) = store.alerts()
         assert (old["category"], old["key"], old["summary"]) == ("rule", [], "Write")
         (asset,) = store.assets()

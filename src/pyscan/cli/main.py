@@ -49,6 +49,7 @@ from pyscan.application.scan_service import ScanService
 from pyscan.application.sweep_service import SweepService
 from pyscan.cli.banner import render as render_banner
 from pyscan.cli.sensor import DEFAULT_CONSOLE_PORT, sensor_app
+from pyscan.cli.users import users_app
 from pyscan.domain.inventory import Inventory, Known, known_from_json
 from pyscan.domain.learned_baseline import Matrix, Watcher
 from pyscan.domain.models import Protocol, ScanTarget
@@ -548,6 +549,7 @@ siem_app = typer.Typer(
 )
 app.add_typer(siem_app, name="siem")
 app.add_typer(sensor_app, name="sensor", rich_help_panel="Console")
+app.add_typer(users_app, name="users", rich_help_panel="Console")
 
 
 @siem_app.command("test")
@@ -647,9 +649,10 @@ def server(
 ) -> None:
     """Serve the console to browsers.
 
-    Loopback only unless --host says otherwise. Browsers sign in with the link
-    printed at start-up, which carries a token made for this launch. Sign-in
-    with accounts and roles comes in a later release.
+    Loopback only unless --host says otherwise. People sign in with their own
+    accounts, each with a role (`pyscan users`, or the Users display). The link
+    printed at start-up carries a token made for this launch: it signs a browser
+    in as an administrator, to add the first accounts or to get back in.
     """
     try:
         from pyscan.server.config import Mode, default_data_dir, is_every_address, is_loopback
@@ -683,9 +686,14 @@ def server(
     _done(f"pyscan console on {config.base_url}")
     if engine.sensors is not None:
         _done(f"Sensors connect to {engine.sensors.address}:{engine.sensors.port} (mutual TLS, the console's own CA)")
-    _next_step("Sign a browser in", config.launch_url)
+    _next_step("Sign in as administrator", config.launch_url)
+    if not engine.accounts.exist():
+        _out.print(Text("No accounts yet: open that link and add people on the Users display, or run "
+                        "pyscan users add NAME --role admin.", style=theme.MUTED))
+    else:
+        _next_step("Everyone else signs in at", f"{config.base_url}/login")
     _out.print(
-        Text("Keep that link private: anyone with it can drive this console. Ctrl+C stops it.", style=theme.MUTED)
+        Text("Keep that link private: anyone with it can administer this console. Ctrl+C stops it.", style=theme.MUTED)
     )
     try:
         serve_forever(engine, sock, certfile=tls_cert, keyfile=tls_key)

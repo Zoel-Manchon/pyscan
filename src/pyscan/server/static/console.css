@@ -279,7 +279,8 @@ label.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 label.field > span:first-child { color: var(--steel); font-size: var(--t-small); }
 .hint { color: var(--steel); font-size: var(--t-small); }
 
-input[type="text"], input[type="number"], input[type="search"], input:not([type]), select, textarea {
+input[type="text"], input[type="number"], input[type="search"], input[type="password"], input:not([type]), select,
+textarea {
   min-height: 32px; padding: 4px 9px;
   background: var(--ground); color: var(--ink);
   border: 1px solid var(--line); border-radius: var(--radius);
@@ -557,3 +558,19 @@ label.site-pick > span { color: var(--steel); font-size: var(--t-small); }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+/* ------------------------------------------------------------------------
+ * Signing in to a served console.
+ * ---------------------------------------------------------------------- */
+body.signin-page { display: block; min-width: 0; }
+.signin {
+  display: flex; flex-direction: column; justify-content: center; gap: 14px;
+  width: min(380px, calc(100vw - 32px)); min-height: 100vh; margin: 0 auto; padding: 32px 0;
+}
+.signin-ident { display: flex; flex-direction: column; }
+.signin-form { display: flex; flex-direction: column; gap: 14px; padding: 20px; }
+.signin-form h1 { font-size: var(--t-h2); }
+.signin-form button[type="submit"] { align-self: stretch; min-height: 36px; }
+.signin-form .error-text:empty { display: none; }
+.signin-sso { display: flex; flex-direction: column; align-items: stretch; gap: 10px; text-align: center; }
+.signin-sso .button { min-height: 36px; }

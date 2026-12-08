@@ -242,6 +242,26 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )""",
         "CREATE INDEX alerts_site ON alerts (site, id)",
     ),
+    # 4: accounts, for a served console with more than one person at it.
+    (
+        """CREATE TABLE users (
+            id {pk},
+            name TEXT NOT NULL UNIQUE,
+            display TEXT NOT NULL,
+            role TEXT NOT NULL,
+            source TEXT NOT NULL,
+            password TEXT,
+            issuer TEXT,
+            subject TEXT,
+            must_change INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL,
+            created_by TEXT NOT NULL,
+            last_login REAL,
+            disabled_at REAL,
+            disabled_by TEXT,
+            UNIQUE (issuer, subject)
+        )""",
+    ),
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -434,6 +454,50 @@ class Store:
         for row in rows:
             row["detail"] = _loads(row["detail"])
         return rows
+
+    # -- accounts -------------------------------------------------------------
+    def count_users(self) -> int:
+        row = self._one("SELECT COUNT(*) AS n FROM users")
+        return int(row["n"]) if row else 0
+
+    def users(self) -> list[Row]:
+        return self._all("SELECT * FROM users ORDER BY name")
+
+    def user_by_id(self, user_id: int) -> Row | None:
+        return self._one("SELECT * FROM users WHERE id = ?", (user_id,))
+
+    def user_by_name(self, name: str) -> Row | None:
+        return self._one("SELECT * FROM users WHERE name = ?", (name,))
+
+    def user_by_subject(self, issuer: str, subject: str) -> Row | None:
+        return self._one("SELECT * FROM users WHERE issuer = ? AND subject = ?", (issuer, subject))
+
+    def add_user(self, name: str, display: str, role: str, source: str, password: str | None, must_change: bool,
+                 created_by: str, *, issuer: str | None = None, subject: str | None = None) -> Row:
+        with self._tx() as db:
+            row = db.execute(
+                "INSERT INTO users (name, display, role, source, password, issuer, subject, must_change, created_at, "
+                "created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                (name, display, role, source, password, issuer, subject, int(must_change), time.time(), created_by),
+            ).fetchone()
+        return dict(row)
+
+    def set_user_role(self, user_id: int, role: str) -> None:
+        with self._tx() as db:
+            db.execute("UPDATE users SET role = ? WHERE id = ?", (role, user_id))
+
+    def set_user_password(self, user_id: int, password: str, *, must_change: bool) -> None:
+        with self._tx() as db:
+            db.execute("UPDATE users SET password = ?, must_change = ? WHERE id = ?",
+                       (password, int(must_change), user_id))
+
+    def set_user_disabled(self, user_id: int, at: float | None, by: str | None) -> None:
+        with self._tx() as db:
+            db.execute("UPDATE users SET disabled_at = ?, disabled_by = ? WHERE id = ?", (at, by, user_id))
+
+    def touch_login(self, user_id: int, at: float) -> None:
+        with self._tx() as db:
+            db.execute("UPDATE users SET last_login = ? WHERE id = ?", (at, user_id))
 
     # -- sensors and their enrollments ----------------------------------------
     def add_enrollment(self, name: str, site: str, token_hash: str, expires_at: float, actor: Actor) -> Row:

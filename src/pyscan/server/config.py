@@ -127,6 +127,15 @@ class ServerConfig:
         return self.mode is Mode.DESKTOP
 
     @property
+    def accounts(self) -> bool:
+        """Whether people sign in with their own accounts and roles.
+
+        A served console is reached by several people, so it has accounts; the
+        desktop window has one person, the one at the keyboard.
+        """
+        return self.mode is Mode.SERVER
+
+    @property
     def base_url(self) -> str:
         host = self.extra_hosts[0] if self.extra_hosts else _concrete_address(self.bind) or LOOPBACK
         return f"{self.scheme}://{host}:{self.port}"

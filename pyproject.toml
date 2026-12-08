@@ -129,6 +129,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "C4"]
 # Typer's whole API is function calls in argument defaults; B008 is wrong here.
 "src/pyscan/cli/main.py" = ["B008"]
 "src/pyscan/cli/sensor.py" = ["B008"]
+"src/pyscan/cli/users.py" = ["B008"]
 
 [tool.mypy]
 python_version = "3.11"
