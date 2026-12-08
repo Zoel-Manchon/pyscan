@@ -57,7 +57,7 @@ export default {
     const iface = h("select", { id: "iface" });
     const bpf = h("input", { id: "bpf", class: "mono", placeholder: "blank: the OT ports (rust back end)", autocomplete: "off", spellcheck: "false" });
     const backend = select([["auto", "Automatic"], ["rust", "rust"], ["scapy", "scapy"], ["af_packet", "af_packet"]], "auto", { id: "backend" });
-    const start = h("button", { type: "button", class: "primary" }, "Start replay");
+    const start = h("button", { type: "button", class: "primary", "data-needs": "operate" }, "Start replay");
     const learnedBox = h("input", { type: "checkbox", id: "learned", checked: true });
     const learnedWord = h("span", {}, "Watch for deviations from the learned baseline");
 
@@ -73,7 +73,7 @@ export default {
       start.textContent = key === "replay" ? "Start replay" : "Start watching";
     }, "Traffic source");
 
-    const controls = h("section", { class: "plate", "aria-labelledby": "monitor-source" },
+    const controls = h("section", { class: "plate", "aria-labelledby": "monitor-source", "data-needs": "operate" },
       h("div", { class: "plate-head" }, h("h3", { id: "monitor-source" }, "Traffic and baseline"), sourceSwitch),
       h("div", { class: "grid-2" },
         h("div", { class: "stack" }, replayFields, watchFields),
@@ -89,7 +89,7 @@ export default {
     const list = h("div", { class: "alarms", role: "list", "aria-label": "Alarms" });
     const more = h("button", { type: "button", class: "quiet", hidden: true }, "Show older alarms");
     const tally = h("span", { class: "muted" });
-    const ackAll = h("button", { type: "button", class: "small" });
+    const ackAll = h("button", { type: "button", class: "small", "data-needs": "operate" });
     // The button says what it will touch: every new alarm, or the new ones of the priority shown.
     const drawAckAll = () => {
       const which = view.severity ? `new ${WORD[view.severity].toLowerCase()}` : "all new";
@@ -106,8 +106,8 @@ export default {
     }, "Alarm state");
 
     const hostile = h("div");
-    const noteText = h("input", { placeholder: "What did you see or do? Enter adds it", "aria-label": "Timeline note", maxlength: "4000" });
-    const noteButton = h("button", { type: "button", class: "small" }, "Add to timeline");
+    const noteText = h("input", { placeholder: "What did you see or do? Enter adds it", "aria-label": "Timeline note", maxlength: "4000", "data-needs": "operate" });
+    const noteButton = h("button", { type: "button", class: "small", "data-needs": "operate" }, "Add to timeline");
     const timeline = h("ol", { class: "timeline", "aria-label": "Timeline" });
 
     root.append(h("div", { class: "grid-main-side spaced" },
@@ -140,10 +140,10 @@ export default {
       const drawActions = (state) => {
         replace(actions,
           alert.category === "deviation" && state !== "closed"
-            ? h("button", { type: "button", class: "small", "aria-describedby": about, title: "Add this to the learned baseline, as a new version", onclick: (event) => accept(event.currentTarget) }, "Accept")
+            ? h("button", { type: "button", class: "small", "aria-describedby": about, "data-needs": "configure", title: "Add this to the learned baseline, as a new version", onclick: (event) => accept(event.currentTarget) }, "Accept")
             : null,
-          state === "new" ? h("button", { type: "button", class: "small", "aria-describedby": about, onclick: () => move([alert.id], "acknowledged") }, "Acknowledge") : null,
-          state !== "closed" ? h("button", { type: "button", class: "small", "aria-describedby": about, onclick: () => move([alert.id], "closed") }, "Close") : null,
+          state === "new" ? h("button", { type: "button", class: "small", "aria-describedby": about, "data-needs": "operate", onclick: () => move([alert.id], "acknowledged") }, "Acknowledge") : null,
+          state !== "closed" ? h("button", { type: "button", class: "small", "aria-describedby": about, "data-needs": "operate", onclick: () => move([alert.id], "closed") }, "Close") : null,
           h("button", { type: "button", class: "small quiet", "aria-describedby": about, "aria-expanded": "false", onclick: (event) => toggleNotes(event.currentTarget) },
             alert.note_count ? `Notes (${alert.note_count})` : "Add note"));
       };
@@ -191,7 +191,7 @@ export default {
         });
         replace(notes,
           full.notes.map((note) => h("div", { class: "alarm-note" }, `${dateTime(note.at)} ${note.author}: `, h("span", {}, note.text))),
-          h("div", { class: "row" }, h("div", { class: "spacer" }, input), h("button", { type: "button", class: "small", onclick: save }, "Save note")));
+          h("div", { class: "row", "data-needs": "operate" }, h("div", { class: "spacer" }, input), h("button", { type: "button", class: "small", onclick: save }, "Save note")));
         input.focus();
       };
       item.dataset.state = alert.state;
@@ -426,7 +426,7 @@ export default {
       const learnt = run.params.learned_version ? `, ${plural(s.deviations ?? 0, "deviation")} from version ${run.params.learned_version}` : "";
       const figures = `${plural(s.alerts ?? 0, "alarm")} from ${plural(s.packets ?? 0, "OT packet")} (${count(s.frames ?? 0)} frames)${learnt}`;
       if (run.running) {
-        const stop = h("button", { type: "button" }, "Stop");
+        const stop = h("button", { type: "button", "data-needs": "operate" }, "Stop");
         stop.addEventListener("click", async () => {
           stop.disabled = true;
           try {

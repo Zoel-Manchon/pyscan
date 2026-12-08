@@ -39,7 +39,7 @@ export default {
 
     // -- head -------------------------------------------------------------------
     const fileInput = h("input", { type: "file", accept: ".pcap,.pcapng,.cap", hidden: true });
-    const openButton = h("button", { type: "button", class: "primary" }, "Open a capture file");
+    const openButton = h("button", { type: "button", class: "primary", "data-needs": "configure" }, "Open a capture file");
     root.append(h("div", { class: "display-head" },
       h("div", {},
         h("h1", {}, "Captures"),
@@ -55,7 +55,7 @@ export default {
       h("div", { class: "stack" },
         h("section", { class: "plate", "aria-labelledby": "captures-library" },
           h("div", { class: "plate-head" }, h("h3", { id: "captures-library" }, "On file")), library),
-        h("section", { class: "plate", "aria-labelledby": "captures-record" },
+        h("section", { class: "plate", "aria-labelledby": "captures-record", "data-needs": "operate" },
           h("div", { class: "plate-head" }, h("h3", { id: "captures-record" }, "Record live traffic")), recorder))));
 
     // -- opening a file -----------------------------------------------------------
@@ -190,8 +190,8 @@ export default {
         h("div", { class: "plate-head" },
           h("div", {}, h("h3", { id: "captures-viewer" }, capture.name), h("span", { class: "muted" }, facts.join(", "))),
           h("div", { class: "display-actions" },
-            h("button", { type: "button", onclick: () => navigate("monitor", { capture: capture.id }) }, "Replay in the monitor"),
-            h("button", { type: "button", class: "quiet", onclick: () => remove(capture) }, "Remove"))),
+            h("button", { type: "button", "data-needs": "operate", onclick: () => navigate("monitor", { capture: capture.id }) }, "Replay in the monitor"),
+            h("button", { type: "button", class: "quiet", "data-needs": "configure", onclick: () => remove(capture) }, "Remove"))),
         capture.available
           ? [
             h("div", { class: "list-tools" },

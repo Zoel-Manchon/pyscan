@@ -10,6 +10,7 @@ const DEFAULT_PORTS = "21,22,23,80,102,443,502,2404,3389,8080,20000,44818";
 export default {
   id: "sweep",
   title: "Sweep",
+  needs: "transmit", // left off the bar for roles without it
   mount(root, { params, navigate }) {
     const view = { runs: [], run: null, techniques: [] };
     const offs = [];

@@ -27,7 +27,10 @@
 
   <nav class="displays" id="displays" aria-label="Displays">
     <ul role="list"></ul>
-    <div class="jobs" id="jobs"></div>
+    <div class="displays-end">
+      <div class="jobs" id="jobs"></div>
+      <div id="account"></div>
+    </div>
   </nav>
 
   <main id="display" tabindex="-1"></main>
@@ -36,6 +39,7 @@
 
   <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
   <dialog class="confirm" id="confirm" aria-labelledby="confirm-title"></dialog>
+  <dialog class="confirm" id="account-dialog" aria-labelledby="account-dialog-title"></dialog>
   <noscript><p class="noscript">The pyscan console needs JavaScript.</p></noscript>
 </body>
 </html>

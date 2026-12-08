@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -12,10 +13,12 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx2")
 
+from fastapi.routing import APIRoute, APIWebSocketRoute  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from starlette.websockets import WebSocketDisconnect  # noqa: E402
 
 from pyscan.server import accounts as accounts_module  # noqa: E402
+from pyscan.server import api as api_module  # noqa: E402
 from pyscan.server.api import Console  # noqa: E402
 from pyscan.server.config import Mode, ServerConfig  # noqa: E402
 from pyscan.server.engine import Engine  # noqa: E402
@@ -179,6 +182,51 @@ def test_signing_out_ends_the_session(engine: Engine, admin: TestClient) -> None
 
 
 # -- roles on routes -------------------------------------------------------------------
+# The two API routes anyone may call: what the sign-in page offers, and signing in.
+OPEN_ROUTES = {("GET", "/api/v1/session/options"), ("POST", "/api/v1/session")}
+# Routes about the caller's own session, which any signed-in role may use.
+OWN_SESSION_ROUTES = {("GET", "/api/v1/session"), ("DELETE", "/api/v1/session"),
+                      ("POST", "/api/v1/session/password")}
+
+
+def route_permissions(route: APIRoute) -> set[str]:
+    """What a route asks of its caller: each permission it requires, and 'signed in'."""
+    found: set[str] = set()
+    pending = list(route.dependant.dependencies)
+    while pending:
+        dependency = pending.pop()
+        pending.extend(dependency.dependencies)
+        call = dependency.call
+        if call is api_module.signed_in:
+            found.add("signed in")
+        elif getattr(call, "__qualname__", "") == "requires.<locals>.check":
+            found.add(inspect.getclosurevars(call).nonlocals["permission"].value)
+    return found
+
+
+def test_every_api_route_names_the_permission_it_needs(engine: Engine) -> None:
+    console = Console(engine)
+    seen = 0
+    for route in console.app.routes:
+        if isinstance(route, APIWebSocketRoute):
+            assert route.path == "/api/v1/events"  # the guard lets only a role that may view open it
+            continue
+        if not isinstance(route, APIRoute) or not route.path.startswith("/api/"):
+            continue
+        for method in route.methods:
+            seen += 1
+            needs = route_permissions(route)
+            if (method, route.path) in OPEN_ROUTES:
+                assert not needs, (method, route.path)
+            elif (method, route.path) in OWN_SESSION_ROUTES:
+                assert needs == {"signed in"}, (method, route.path, needs)
+            else:
+                assert len(needs) == 1 and "signed in" not in needs, (method, route.path, needs)
+                if method != "GET":  # anything that changes something needs more than reading
+                    assert needs != {"view"}, (method, route.path)
+    assert seen > 60
+
+
 def test_a_viewer_reads_and_changes_nothing(engine: Engine, admin: TestClient) -> None:
     _, key = make_user(admin, engine, "vera", "viewer")
     headers = as_key(key)

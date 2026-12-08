@@ -122,7 +122,8 @@ function enginePlate(status) {
 }
 
 function gettingStarted(navigate) {
-  return h("section", { class: "plate", "aria-labelledby": "plate-start" },
+  // The lab's steps need the operate permission: a viewer is not offered them.
+  return h("section", { class: "plate", "aria-labelledby": "plate-start", "data-needs": "operate" },
     h("div", { class: "plate-head" }, h("h3", { id: "plate-start" }, "First time here"),
       h("button", { type: "button", class: "primary", onclick: () => navigate("lab") }, "Open the lab")),
     h("ol", { class: "steps" },

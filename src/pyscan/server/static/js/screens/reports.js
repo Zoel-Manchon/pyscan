@@ -32,7 +32,7 @@ export default {
     root.append(h("div", { class: "grid-main-side" },
       viewer,
       h("div", { class: "stack" },
-        h("section", { class: "plate", "aria-labelledby": "report-new" },
+        h("section", { class: "plate", "aria-labelledby": "report-new", "data-needs": "operate" },
           h("div", { class: "plate-head" }, h("h3", { id: "report-new" }, "Write one")),
           h("div", { class: "stack" },
             h("label", { class: "field" }, h("span", {}, "From the monitor run"), runSelect),

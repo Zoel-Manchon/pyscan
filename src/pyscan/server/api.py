@@ -425,6 +425,7 @@ def build_app(engine: Engine, auth: Authenticator) -> FastAPI:
         principal = _principal(request)
         return {
             "name": principal.name,
+            "user_id": principal.user_id,
             "role": principal.role,
             "permissions": sorted(p.value for p in principal.permissions),
             "source": principal.source,
