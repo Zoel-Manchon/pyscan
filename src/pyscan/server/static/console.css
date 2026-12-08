@@ -186,15 +186,16 @@ p { margin: 0; max-width: 72ch; }
  * Display navigation: HMI display keys.
  * ---------------------------------------------------------------------- */
 .displays {
-  display: flex; align-items: stretch; justify-content: space-between;
+  display: flex; align-items: stretch; justify-content: space-between; gap: 12px; min-width: 0;
   padding: 0 calc(var(--gap) - 4px);
   background: var(--ground);
   border-bottom: 1px solid var(--line);
 }
-.displays ul { display: flex; margin: 0; padding: 0; list-style: none; }
+/* A window narrower than every display scrolls the bar, never the page. */
+.displays ul { display: flex; margin: 0; padding: 0; list-style: none; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
 .displays a {
-  display: flex; align-items: center; gap: 6px; height: 100%;
-  padding: 0 14px;
+  display: flex; align-items: center; gap: 4px; height: 100%;
+  padding: 0 9px; white-space: nowrap;
   color: var(--steel); text-decoration: none;
   border-bottom: 2px solid transparent;
 }
@@ -475,6 +476,14 @@ dialog.confirm::backdrop { background: rgba(20, 24, 28, 0.72); }
   vertical-align: 1px; white-space: nowrap;
 }
 .tag.active { background: var(--raised); color: var(--ink); }
+/* Exploited in attacks: the one tag that is an alarm, so the one in colour. */
+.tag.exploited { border-color: var(--critical); color: var(--critical); font-weight: 600; }
+td > .tag.exploited, .exploited-note .tag { margin-left: 0; }
+.exploited-note { padding: 10px 12px; border: 1px solid var(--critical); border-radius: var(--radius); }
+.exploited-note .tag { align-self: flex-start; }
+.exploited-note p { margin: 0; }
+ul.links { margin: 0; padding-left: 18px; }
+ul.links li { overflow-wrap: anywhere; }
 .peer-list { display: flex; flex-wrap: wrap; gap: 2px 8px; }
 .peer-list button.quiet { min-height: 22px; padding: 0 2px; font-weight: 400; }
 .suggested + .suggested { margin-top: 6px; }
@@ -585,7 +594,7 @@ body:not(.can-configure) [data-needs~="configure"],
 body:not(.can-transmit) [data-needs~="transmit"],
 body:not(.can-manage) [data-needs~="manage"] { display: none !important; }
 
-.displays-end { display: flex; align-items: center; gap: 14px; }
+.displays-end { display: flex; flex: none; align-items: center; gap: 12px; }
 .account { position: relative; display: flex; align-items: center; }
 .account-toggle {
   min-height: 28px; padding: 0 10px; gap: 8px;

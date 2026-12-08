@@ -7,6 +7,7 @@
 import { get, on, query } from "../api.js";
 import { clock, count, dateTime, empty, h, plural, problem, replace, segmented, table } from "../dom.js";
 import { eventSite, sitePicker } from "../sites.js";
+import { exploitedTag, scoreText } from "./vulns.js";
 
 const ROLES = [["", "Every role"], ["PLC", "PLCs"], ["HMI", "HMIs"], ["Engineering workstation", "Engineering"], ["Unknown", "Unknown"]];
 const CHANGE_WORD = {
@@ -46,7 +47,7 @@ export default {
   id: "inventory",
   title: "Inventory",
   mount(root, { params, navigate }) {
-    const view = { assets: [], changes: [], role: "", selected: params.get("address") ?? null };
+    const view = { assets: [], changes: [], vulns: [], role: "", selected: params.get("address") ?? null };
     const offs = [];
     // Each site has its own inventory: another site's devices are another plant's.
     const picker = sitePicker(() => {
@@ -185,6 +186,7 @@ export default {
             fact("Firmware", identity.firmware, sources.identity),
             fact("Serial", identity.serial, sources.identity),
             fact("Said in", identity.source, sources.identity),
+            fact("Advisories", advisoriesFact(asset)),
             fact("Vendor", asset.vendor ? `${asset.vendor}, from its network card` : null, sources.vendor),
             fact("MAC", asset.mac ? h("span", { class: "mono" }, asset.mac) : null, sources.mac),
             fact("OT protocols", asset.protocols.join(", "), sources.protocols),
@@ -200,6 +202,19 @@ export default {
               h("span", { class: "when" }, clock(c.ts)), h("span", { class: "kind" }, CHANGE_WORD[c.kind] ?? c.kind),
               h("span", { class: "detail" }, changeDetail(c)))))
             : h("p", { class: "muted" }, "None recorded.")));
+    }
+
+    // The advisories on file that name this device: the worst one, and the way to the rest.
+    function advisoriesFact(asset) {
+      const mine = view.vulns.filter((m) => m.address === asset.address);
+      if (!mine.length) return null;
+      const worst = mine[0]; // the engine sorts the most urgent first
+      const exploited = mine.filter((m) => m.exploited).length;
+      return [
+        h("div", {}, `${plural(mine.length, "advisory", "advisories")} ${mine.length === 1 ? "names" : "name"} it`, exploited ? exploitedTag() : null),
+        h("div", {}, h("span", { class: "mono" }, worst.cve), " ", scoreText(worst.score, worst.severity)),
+        h("button", { type: "button", class: "quiet", onclick: () => navigate("vulns", { address: asset.address }) }, "Open in vulnerabilities"),
+      ];
     }
 
     // -- the change log -----------------------------------------------------------
@@ -232,9 +247,11 @@ export default {
     async function load() {
       try {
         const site = (await picker.refresh())?.name;
-        const [rows, log] = await Promise.all([get(`/assets${query({ site })}`), get(`/assets/changes${query({ site, limit: 500 })}`)]);
+        const [rows, log, vulns] = await Promise.all([get(`/assets${query({ site })}`), get(`/assets/changes${query({ site, limit: 500 })}`),
+          get(`/vulnerabilities${query({ site })}`).catch(() => null)]);
         view.assets = rows;
         view.changes = log;
+        view.vulns = vulns?.matches ?? [];
       } catch (error) {
         problem(error);
       }

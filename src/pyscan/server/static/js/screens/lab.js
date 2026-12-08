@@ -4,6 +4,7 @@
 
 import { get, on, post } from "../api.js";
 import { count, dateTime, h, plural, problem, replace, segmented } from "../dom.js";
+import { importPractice } from "./vulns.js";
 
 export default {
   id: "lab",
@@ -47,6 +48,11 @@ export default {
           h("div", { class: "row" },
             h("button", { type: "button", onclick: () => navigate("monitor") }, "Open the monitor"),
             h("button", { type: "button", onclick: () => navigate("inventory") }, "Open the inventory"))),
+        step("Check the controllers against advisories.",
+          "Import the practice feed: three made-up advisories in the NVD's own format, every number in the year 0000 so none is mistaken for a real one. Two name the lab's controllers, one of them as exploited; the third names a device the plant does not have. The Vulnerabilities display shows which device each names, and why. Importing needs the configure permission.",
+          h("div", { class: "row" },
+            h("button", { type: "button", "data-needs": "configure", onclick: practice }, "Import the practice feed"),
+            h("button", { type: "button", class: "quiet", onclick: () => navigate("vulns") }, "Open vulnerabilities"))),
         step("Write the incident report",
           "from the run: the alarms, the ATT&CK mapping, your timeline, and the containment steps to tick off.",
           h("div", { class: "row" }, h("button", { type: "button", onclick: () => navigate("reports") }, "Open reports"))),
@@ -82,6 +88,18 @@ export default {
           : null);
       } catch (error) {
         problem(error);
+      }
+    }
+
+    async function practice(event) {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        await importPractice();
+        navigate("vulns");
+      } catch (error) {
+        problem(error);
+        button.disabled = false;
       }
     }
 

@@ -12,7 +12,11 @@ What the console keeps between launches:
 - learned baselines, one row per version: a version is never edited;
 - the captures on file, and the incident reports written from runs;
 - an audit table: who did what to which targets, and when;
-- settings: the baseline and the SIEM destinations.
+- settings: the baseline and the SIEM destinations;
+- accounts, for a served console;
+- published advisories and the known-exploited catalog, imported from files,
+  with a row per feed imported. They describe products, not this plant, so
+  they carry no site.
 
 The schema is versioned (`meta.schema_version`) and grows by appending to
 `MIGRATIONS`; an older database is brought up to date when it is opened, and a
@@ -54,6 +58,7 @@ from typing import Any
 
 from pyscan.domain.inventory import Change, Sighting, stronger_role
 from pyscan.domain.ot_detect import Alert
+from pyscan.domain.vulns import Advisory, KnownExploited
 
 Row = dict[str, Any]
 
@@ -260,6 +265,54 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
             disabled_at REAL,
             disabled_by TEXT,
             UNIQUE (issuer, subject)
+        )""",
+    ),
+    # 5: published advisories, carried in as files, to check the inventory against.
+    (
+        """CREATE TABLE feeds (
+            id {pk},
+            kind TEXT NOT NULL,
+            name TEXT NOT NULL,
+            imported_at REAL NOT NULL,
+            imported_by TEXT NOT NULL,
+            items INTEGER NOT NULL,
+            skipped INTEGER NOT NULL,
+            newest TEXT NOT NULL
+        )""",
+        """CREATE TABLE advisories (
+            cve TEXT PRIMARY KEY,
+            published TEXT NOT NULL,
+            modified TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            score REAL,
+            severity TEXT,
+            vector TEXT,
+            cvss TEXT,
+            refs TEXT NOT NULL,
+            feed_id INTEGER REFERENCES feeds (id)
+        )""",
+        """CREATE TABLE advisory_products (
+            id {pk},
+            cve TEXT NOT NULL REFERENCES advisories (cve) ON DELETE CASCADE,
+            part TEXT NOT NULL,
+            vendor TEXT NOT NULL,
+            product TEXT NOT NULL,
+            version TEXT NOT NULL,
+            start_including TEXT,
+            start_excluding TEXT,
+            end_including TEXT,
+            end_excluding TEXT
+        )""",
+        "CREATE INDEX advisory_products_vendor ON advisory_products (vendor)",
+        "CREATE INDEX advisory_products_cve ON advisory_products (cve)",
+        """CREATE TABLE known_exploited (
+            cve TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            added TEXT NOT NULL,
+            due TEXT NOT NULL,
+            action TEXT NOT NULL,
+            ransomware TEXT NOT NULL,
+            from_catalog INTEGER NOT NULL
         )""",
     ),
 )
@@ -1033,6 +1086,102 @@ class Store:
             "WHERE site = ? ORDER BY id DESC LIMIT ?",
             (self.site, limit),
         )
+
+    # -- advisories -----------------------------------------------------------
+    def add_feed(self, kind: str, name: str, actor: Actor, items: int, skipped: int, newest: str) -> Row:
+        with self._tx() as db:
+            row = db.execute(
+                "INSERT INTO feeds (kind, name, imported_at, imported_by, items, skipped, newest) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                (kind, name, time.time(), actor.principal, items, skipped, newest),
+            ).fetchone()
+        return dict(row)
+
+    def feeds(self, limit: int = 20) -> list[Row]:
+        return self._all("SELECT * FROM feeds ORDER BY id DESC LIMIT ?", (limit,))
+
+    def save_advisories(self, feed_id: int, advisories: Iterable[Advisory], rejected: Iterable[str]) -> dict[str, int]:
+        """Add or update each advisory; one the store holds in a newer revision is left as it is."""
+        counts = {"added": 0, "updated": 0, "unchanged": 0, "withdrawn": 0}
+        with self._tx() as db:
+            for advisory in advisories:
+                held = db.execute("SELECT modified FROM advisories WHERE cve = ?", (advisory.cve,)).fetchone()
+                if held is not None and held["modified"] > advisory.modified:
+                    counts["unchanged"] += 1
+                    continue
+                counts["updated" if held is not None else "added"] += 1
+                db.execute(
+                    "INSERT INTO advisories (cve, published, modified, summary, score, severity, vector, cvss, refs, "
+                    "feed_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (cve) DO UPDATE SET "
+                    "published = excluded.published, modified = excluded.modified, summary = excluded.summary, "
+                    "score = excluded.score, severity = excluded.severity, vector = excluded.vector, "
+                    "cvss = excluded.cvss, refs = excluded.refs, feed_id = excluded.feed_id",
+                    (advisory.cve, advisory.published, advisory.modified, advisory.summary, advisory.score,
+                     advisory.severity, advisory.vector, advisory.cvss, _dumps(list(advisory.references)), feed_id),
+                )
+                db.execute("DELETE FROM advisory_products WHERE cve = ?", (advisory.cve,))
+                db.executemany(
+                    "INSERT INTO advisory_products (cve, part, vendor, product, version, start_including, "
+                    "start_excluding, end_including, end_excluding) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [(advisory.cve, a.part, a.vendor, a.product, a.version, a.start_including, a.start_excluding,
+                      a.end_including, a.end_excluding) for a in advisory.affected],
+                )
+                if advisory.kev is not None:  # the catalog itself, when imported, says more and wins
+                    self._save_exploited(db, advisory.kev, from_catalog=False)
+            for cve in rejected:
+                gone = db.execute("DELETE FROM advisories WHERE cve = ? RETURNING cve", (cve,)).fetchone()
+                counts["withdrawn"] += gone is not None
+        return counts
+
+    def save_known_exploited(self, entries: Iterable[KnownExploited]) -> dict[str, int]:
+        counts = {"added": 0, "updated": 0}
+        with self._tx() as db:
+            for entry in entries:
+                held = db.execute("SELECT 1 FROM known_exploited WHERE cve = ?", (entry.cve,)).fetchone()
+                counts["updated" if held is not None else "added"] += 1
+                self._save_exploited(db, entry, from_catalog=True)
+        return counts
+
+    @staticmethod
+    def _save_exploited(db: sqlite3.Connection, entry: KnownExploited, *, from_catalog: bool) -> None:
+        db.execute(
+            "INSERT INTO known_exploited (cve, name, added, due, action, ransomware, from_catalog) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (cve) DO UPDATE SET name = excluded.name, "
+            "added = excluded.added, due = excluded.due, action = excluded.action, ransomware = excluded.ransomware, "
+            "from_catalog = excluded.from_catalog WHERE excluded.from_catalog >= known_exploited.from_catalog",
+            (entry.cve, entry.name, entry.added, entry.due, entry.action, entry.ransomware, int(from_catalog)),
+        )
+
+    def affected_by_vendor(self, vendor: str) -> list[Row]:
+        """Every product entry an advisory has for this CPE vendor name."""
+        return self._all("SELECT * FROM advisory_products WHERE vendor = ? ORDER BY cve, id", (vendor,))
+
+    def advisory(self, cve: str, *, products: bool = True) -> Row | None:
+        """One advisory, whether CISA lists it as exploited, and (unless told not to) the products it names."""
+        row = self._one(
+            "SELECT a.*, k.name AS kev_name, k.added AS kev_added, k.due AS kev_due, k.action AS kev_action, "
+            "k.ransomware AS kev_ransomware FROM advisories a LEFT JOIN known_exploited k ON k.cve = a.cve "
+            "WHERE a.cve = ?",
+            (cve,),
+        )
+        if row is None:
+            return None
+        row["refs"] = _loads(row["refs"]) or []
+        if not products:
+            return row
+        row["products"] = self._all(
+            "SELECT part, vendor, product, version, start_including, start_excluding, end_including, end_excluding "
+            "FROM advisory_products WHERE cve = ? ORDER BY id LIMIT 200",
+            (cve,),
+        )
+        return row
+
+    def advisory_counts(self) -> dict[str, int]:
+        with self._lock:
+            advisories = self._db.execute("SELECT COUNT(*) FROM advisories").fetchone()[0]
+            exploited = self._db.execute("SELECT COUNT(*) FROM known_exploited").fetchone()[0]
+            catalog = self._db.execute("SELECT COUNT(*) FROM known_exploited WHERE from_catalog = 1").fetchone()[0]
+        return {"advisories": advisories, "known_exploited": exploited, "catalog": catalog}
 
 
 def _alert(row: Row) -> Row:

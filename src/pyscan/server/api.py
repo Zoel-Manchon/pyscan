@@ -766,6 +766,32 @@ def build_app(engine: Engine, auth: Authenticator) -> FastAPI:
         made = await run_in_threadpool(engine.make_lab_capture, actor)
         return {"capture": made.capture, "normal": made.normal, "hmi": made.hmi, "plcs": made.plcs}
 
+    @app.post("/api/v1/lab/advisories", status_code=201)
+    async def lab_advisories(actor: Configurer) -> dict[str, Any]:
+        return await run_in_threadpool(engine.advisories.import_practice, actor)
+
+    # -- known vulnerabilities ------------------------------------------------
+    @app.get("/api/v1/vulnerabilities")
+    async def vulnerabilities(
+        _actor: Viewer, site: Site = None, address: str | None = Query(None, max_length=64),
+    ) -> dict[str, Any]:
+        return await run_in_threadpool(engine.vulnerabilities, site, address)
+
+    @app.get("/api/v1/advisories")
+    async def advisories(_actor: Viewer) -> dict[str, Any]:
+        return engine.advisories.status()
+
+    @app.put("/api/v1/advisories/import", status_code=201)
+    async def import_advisories(
+        request: Request, actor: Configurer, name: str = Query(..., max_length=255),
+    ) -> dict[str, Any]:
+        raw = await engine.advisories.gather(name, request.stream())
+        return await run_in_threadpool(engine.advisories.import_bytes, raw, name, actor)
+
+    @app.get("/api/v1/advisories/{cve}")
+    async def advisory(cve: str, _actor: Viewer) -> dict[str, Any]:
+        return engine.advisories.advisory(cve)
+
     @app.get("/api/v1/reports")
     async def reports(_actor: Viewer) -> list[Any]:
         return engine.store.reports()

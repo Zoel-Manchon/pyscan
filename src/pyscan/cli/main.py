@@ -48,6 +48,7 @@ from pyscan.application.monitor_service import MonitorService
 from pyscan.application.scan_service import ScanService
 from pyscan.application.sweep_service import SweepService
 from pyscan.cli.banner import render as render_banner
+from pyscan.cli.cve import cve_app
 from pyscan.cli.sensor import DEFAULT_CONSOLE_PORT, sensor_app
 from pyscan.cli.users import users_app
 from pyscan.domain.inventory import Inventory, Known, known_from_json
@@ -550,6 +551,7 @@ siem_app = typer.Typer(
 app.add_typer(siem_app, name="siem")
 app.add_typer(sensor_app, name="sensor", rich_help_panel="Console")
 app.add_typer(users_app, name="users", rich_help_panel="Console")
+app.add_typer(cve_app, name="cve", rich_help_panel="Console")
 
 
 @siem_app.command("test")

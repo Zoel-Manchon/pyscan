@@ -54,6 +54,7 @@ from pyscan.domain.targets import expand_targets
 from pyscan.domain.top_ports import top_ports
 from pyscan.server import system
 from pyscan.server.accounts import Accounts
+from pyscan.server.advisories import AdvisoryBook
 from pyscan.server.captures import MAX_PAGE, PROTOCOL_CHOICES, CaptureError, CaptureLibrary, packet_row, protocol_of
 from pyscan.server.config import ServerConfig
 from pyscan.server.errors import ConfirmationRequired, EngineError, NotFound
@@ -178,6 +179,7 @@ class Engine:
         self.jobs = JobManager(self.store, self.bus)
         self.captures = CaptureLibrary(self.store, config, self.bus)
         self.siem = SiemHub(self.store, self.bus, allow_files=config.local_paths)
+        self.advisories = AdvisoryBook(self.store, self.bus)
         self._detectors: dict[int, Detector] = {}
         abandoned = self.store.abandon_running()
         if abandoned:
@@ -984,6 +986,10 @@ class Engine:
 
     def assets(self, site: str | None = None) -> list[Row]:
         return [asset_json(row) for row in self.site_store(site).assets()]
+
+    def vulnerabilities(self, site: str | None = None, address: str | None = None) -> Row:
+        """The advisories on file that name a device of this site's inventory."""
+        return self.advisories.matches(self.site_store(site), address)
 
     # -- the lab ------------------------------------------------------------
     LAB_HMI = ot_traffic.HMI
