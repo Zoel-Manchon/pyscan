@@ -48,8 +48,10 @@ function show() {
   shell.current = screen.id;
   document.title = `${screen.title} - pyscan`;
   for (const a of document.querySelectorAll("#displays a")) {
-    if (a.dataset.id === screen.id) a.setAttribute("aria-current", "page");
-    else a.removeAttribute("aria-current");
+    if (a.dataset.id === screen.id) {
+      a.setAttribute("aria-current", "page");
+      a.scrollIntoView({ block: "nearest", inline: "nearest" }); // the bar scrolls when it is narrower than its displays
+    } else a.removeAttribute("aria-current");
   }
   shell.cleanup = screen.mount(main, { params, navigate, shell, me: shell.me, refreshBanner, refreshStatus }) ?? null;
 }

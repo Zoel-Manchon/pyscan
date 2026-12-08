@@ -14,5 +14,6 @@ import sensors from "./sensors.js";
 import siem from "./siem.js";
 import sweep from "./sweep.js";
 import users from "./users.js";
+import vulns from "./vulns.js";
 
-export const SCREENS = [overview, monitor, inventory, baseline, sensors, captures, scan, sweep, siem, reports, lab, users];
+export const SCREENS = [overview, monitor, inventory, baseline, sensors, captures, scan, sweep, siem, reports, lab, vulns, users];

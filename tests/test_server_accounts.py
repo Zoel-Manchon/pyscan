@@ -233,8 +233,12 @@ def test_a_viewer_reads_and_changes_nothing(engine: Engine, admin: TestClient) -
     with TestClient(Console(engine), base_url=BASE) as client:
         assert client.get("/api/v1/status", headers=headers).status_code == 200
         assert client.get("/api/v1/alerts", headers=headers).status_code == 200
+        assert client.get("/api/v1/vulnerabilities", headers=headers).status_code == 200
+        assert client.get("/api/v1/advisories", headers=headers).status_code == 200
         for method, path, body in (
             ("POST", "/api/v1/lab", None),
+            ("POST", "/api/v1/lab/advisories", None),
+            ("PUT", "/api/v1/advisories/import?name=feed.json", {"vulnerabilities": []}),
             ("POST", "/api/v1/timeline", {"text": "hello"}),
             ("PUT", "/api/v1/baseline", {"hmi": "", "plcs": ""}),
             ("POST", "/api/v1/scans", {"target": "127.0.0.1", "confirmed": True}),
@@ -256,6 +260,8 @@ def test_each_role_reaches_what_it_holds(engine: Engine, admin: TestClient) -> N
         assert status("operator", "POST", "/api/v1/timeline", {"text": "shift handover"}) == 201
         assert status("operator", "PUT", "/api/v1/baseline", {"hmi": "", "plcs": ""}) == 403
         assert status("analyst", "PUT", "/api/v1/baseline", {"hmi": "", "plcs": ""}) == 200
+        assert status("operator", "POST", "/api/v1/lab/advisories") == 403
+        assert status("analyst", "POST", "/api/v1/lab/advisories") == 201
         assert status("analyst", "POST", "/api/v1/scans", {"target": "127.0.0.1", "ports": "1"}) == 403
         # The engineer may scan: unconfirmed, the console asks first, as for anyone.
         assert status("engineer", "POST", "/api/v1/scans", {"target": "127.0.0.1", "ports": "1"}) == 428
