@@ -22,7 +22,7 @@ python = ["dep:pyo3"]
 # libpcap is loaded at run time, not linked: the wheel builds without the
 # Npcap SDK or libpcap headers, and one binary works wherever the library is.
 libloading = "0.8"
-pyo3 = { version = "0.26", optional = true, features = ["abi3-py311"] }
+pyo3 = { version = "0.29", optional = true, features = ["abi3-py311"] }
 
 [profile.release]
 lto = "thin"
