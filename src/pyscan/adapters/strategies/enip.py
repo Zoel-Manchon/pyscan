@@ -25,7 +25,8 @@ MAX_REPLY = 4096  # a ListIdentity reply is about 60 bytes; refuse to buffer mor
 class EnipScan:
     name = "enip"
 
-    def __init__(self, **_ignored: object) -> None: ...
+    def __init__(self, **_ignored: object) -> None:
+        pass
 
     async def scan_port(self, host: str, port: int, timeout: float) -> PortResult:
         start = time.perf_counter()
