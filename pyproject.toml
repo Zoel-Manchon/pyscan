@@ -58,7 +58,13 @@ lab = ["pymodbus>=3.5"]
 # it is not on PyPI, so install it first and this extra is then satisfied.
 fast = ["pyscan-capture>=0.1"]
 # The console's engine room: the API and its live updates (`pyscan server`).
-server = ["fastapi>=0.115", "uvicorn>=0.30", "websockets>=13"]
+# cryptography is for the sensors' mutual TLS: the console's own CA, and the
+# certificates it signs for each sensor.
+server = ["fastapi>=0.115", "uvicorn>=0.30", "websockets>=13", "cryptography>=42"]
+# A sensor (`pyscan sensor`): headless beside a SPAN port, reporting to a
+# console. Its key and certificate need cryptography; live capture needs
+# [live] or [fast] as well.
+sensor = ["cryptography>=42"]
 # The console in its own window (`pyscan desktop`, and what pyscan.exe is
 # built from): the server, plus pywebview over Edge WebView2 on Windows.
 desktop = ["pyscan[server]", "pywebview>=5.0"]
@@ -77,6 +83,7 @@ dev = [
     "uvicorn>=0.30",
     "websockets>=13",
     "httpx2>=2.0",  # what Starlette's TestClient uses
+    "cryptography>=42",  # the sensors' mutual TLS
 ]
 
 [project.scripts]
@@ -121,6 +128,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "C4"]
 [tool.ruff.lint.per-file-ignores]
 # Typer's whole API is function calls in argument defaults; B008 is wrong here.
 "src/pyscan/cli/main.py" = ["B008"]
+"src/pyscan/cli/sensor.py" = ["B008"]
 
 [tool.mypy]
 python_version = "3.11"
