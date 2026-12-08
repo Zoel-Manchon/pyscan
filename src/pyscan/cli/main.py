@@ -579,6 +579,7 @@ def siem_test(
         raise typer.Exit(code=1)
 
 
+_OIDC_SECRET_ENV = "PYSCAN_OIDC_CLIENT_SECRET"  # nosec B105 - the name of a variable, not a secret
 _CONSOLE_HINT = "The console needs its extra: pip install 'pyscan[desktop]' (or 'pyscan[server]' without the window)."
 _SENSORS_HELP = "Also take sensors from other sites here, over mutual TLS: a port, or HOST:PORT."
 _SENSOR_ADDRESS_HELP = "The name or address sensors use to reach --sensors (default: the address it listens on)."
@@ -598,6 +599,49 @@ def _sensor_listen(text: str | None, default_host: str) -> tuple[str, int] | Non
         return host_port(text, DEFAULT_CONSOLE_PORT)
     except LinkError as exc:
         raise typer.BadParameter(str(exc), param_hint="--sensors") from exc
+
+
+def _oidc_config(issuer: str | None, client_id: str | None, secret_file: Path | None, roles: list[str],
+                 role_claim: str, label: str) -> Any:
+    """Read the --oidc-* options: all of issuer, client id, secret and at least one role, or none of them."""
+    import os
+
+    secret = os.environ.get(_OIDC_SECRET_ENV)
+    if secret_file is not None:
+        try:
+            secret = secret_file.read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise typer.BadParameter(f"Cannot read {secret_file}: {exc.strerror}.",
+                                     param_hint="--oidc-client-secret-file") from exc
+    if issuer is None and client_id is None and secret_file is None and not roles:
+        return None
+    if not issuer or not client_id or not secret:
+        raise typer.BadParameter(
+            f"Single sign-on needs --oidc-issuer, --oidc-client-id and the client secret (--oidc-client-secret-file "
+            f"or {_OIDC_SECRET_ENV}) together.", param_hint="--oidc-issuer")
+    from pyscan.server.accounts import AccountError, parse_role
+    from pyscan.server.config import OidcConfig
+    from pyscan.server.oidc import SsoError, check_issuer
+
+    try:
+        check_issuer(issuer.strip())
+    except SsoError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--oidc-issuer") from exc
+    mapping: list[tuple[str, str]] = []
+    for item in roles:
+        value, separator, role = item.rpartition("=")
+        if not separator or not value.strip():
+            raise typer.BadParameter(f"{item!r} is not VALUE=ROLE, e.g. ot-engineers=engineer.",
+                                     param_hint="--oidc-role")
+        try:
+            mapping.append((value.strip(), parse_role(role).value))
+        except AccountError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--oidc-role") from exc
+    if not mapping:
+        raise typer.BadParameter("Map at least one group to a role with --oidc-role VALUE=ROLE: without one, "
+                                 "nobody signing in through the provider gets a role.", param_hint="--oidc-role")
+    return OidcConfig(issuer=issuer.strip(), client_id=client_id.strip(), client_secret=secret,
+                      role_map=tuple(mapping), role_claim=role_claim.strip() or "groups", label=label.strip()[:60])
 
 
 @app.command(rich_help_panel="Console")
@@ -646,6 +690,31 @@ def server(
     tls_key: Path | None = typer.Option(None, "--tls-key", help="Private key (PEM) for --tls-cert."),
     sensors: str | None = typer.Option(None, "--sensors", metavar="[HOST:]PORT", help=_SENSORS_HELP),
     sensor_address: str | None = typer.Option(None, "--sensor-address", metavar="NAME", help=_SENSOR_ADDRESS_HELP),
+    oidc_issuer: str | None = typer.Option(
+        None, "--oidc-issuer", metavar="URL", help="Single sign-on: the OpenID Connect provider's issuer URL.",
+        rich_help_panel="Single sign-on",
+    ),
+    oidc_client_id: str | None = typer.Option(
+        None, "--oidc-client-id", help="The client id this console is registered under.",
+        rich_help_panel="Single sign-on",
+    ),
+    oidc_client_secret_file: Path | None = typer.Option(
+        None, "--oidc-client-secret-file", metavar="FILE",
+        help=f"A file holding the client secret (or set {_OIDC_SECRET_ENV}).", rich_help_panel="Single sign-on",
+    ),
+    oidc_role: list[str] = typer.Option(
+        [], "--oidc-role", metavar="VALUE=ROLE",
+        help="Give everyone holding VALUE (a group) a role here. Repeatable; the highest role wins.",
+        rich_help_panel="Single sign-on",
+    ),
+    oidc_role_claim: str = typer.Option(
+        "groups", "--oidc-role-claim", metavar="CLAIM", help="The ID token claim holding the groups.",
+        rich_help_panel="Single sign-on",
+    ),
+    oidc_label: str = typer.Option(
+        "your organisation", "--oidc-label", metavar="TEXT", help="The provider's name on the sign-in button.",
+        rich_help_panel="Single sign-on",
+    ),
 ) -> None:
     """Serve the console to browsers.
 
@@ -669,11 +738,12 @@ def server(
     names = tuple(name.strip().lower() for name in allow_host if name.strip())
     if is_every_address(host) and not names:
         raise typer.BadParameter("Listening on every address needs --allow-host with the name browsers will use.")
+    oidc = _oidc_config(oidc_issuer, oidc_client_id, oidc_client_secret_file, oidc_role, oidc_role_claim, oidc_label)
     try:
         sock = bind(host, port)
         config = make_config(
             sock, data_dir or default_data_dir(), mode=Mode.SERVER, bind_host=host, extra_hosts=names,
-            tls=tls_cert is not None, sensors=listen, sensor_address=sensor_address,
+            tls=tls_cert is not None, sensors=listen, sensor_address=sensor_address, oidc=oidc,
         )
         engine = Engine(config)
     except (ServeError, StoreError, EngineError) as exc:
@@ -686,6 +756,9 @@ def server(
     _done(f"pyscan console on {config.base_url}")
     if engine.sensors is not None:
         _done(f"Sensors connect to {engine.sensors.address}:{engine.sensors.port} (mutual TLS, the console's own CA)")
+    if oidc is not None:
+        _done(f"Single sign-on through {oidc.issuer}")
+        _next_step("Register this redirect URI with it", config.redirect_uri)
     _next_step("Sign in as administrator", config.launch_url)
     if not engine.accounts.exist():
         _out.print(Text("No accounts yet: open that link and add people on the Users display, or run "

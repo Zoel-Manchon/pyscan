@@ -58,8 +58,9 @@ lab = ["pymodbus>=3.5"]
 # it is not on PyPI, so install it first and this extra is then satisfied.
 fast = ["pyscan-capture>=0.1"]
 # The console's engine room: the API and its live updates (`pyscan server`).
-# cryptography is for the sensors' mutual TLS: the console's own CA, and the
-# certificates it signs for each sensor.
+# cryptography is for the sensors' mutual TLS (the console's own CA, and the
+# certificates it signs for each sensor) and for checking the signature on an
+# identity provider's ID token (single sign-on).
 server = ["fastapi>=0.115", "uvicorn>=0.30", "websockets>=13", "cryptography>=42"]
 # A sensor (`pyscan sensor`): headless beside a SPAN port, reporting to a
 # console. Its key and certificate need cryptography; live capture needs
