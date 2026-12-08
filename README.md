@@ -36,7 +36,7 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 | **The one idea** | The engine never changes. A new scan technique is a new file and one `@register` line. A new output format is one interface. A whole second product — the IDS — is a new rule module over decoders that already existed. |
 | **Where the line is** | Probing (I/O) is kept apart from identifying (pure logic). The domain knows nothing about sockets, files, the terminal or Typer, so every rule and every codec is testable in memory. |
 | **Built with** | Python 3.11+ · asyncio · Typer · rich · Textual. The console adds FastAPI, uvicorn and pywebview, and ships as `pyscan.exe`. scapy is optional: the raw SYN scan, and live capture on Windows and macOS. So is a Rust capture core (`pyscan-capture`): libpcap on its own thread, with a kernel filter, on every OS. |
-| **Quality** | **850 tests** and 36 Rust tests, **94% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
+| **Quality** | **908 tests** and 36 Rust tests, **94% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
 | **OT posture** | Read-only, and meant for simulators. On live ICS gear the scan can *be* the incident. |
 | **Try it** | `pip install -e ".[desktop]"` then `pyscan desktop`, and follow the Lab screen. Or, in a terminal: `pyscan lab capture.pcap`, then `pyscan baseline learn capture-normal.pcap` and `pyscan monitor capture.pcap --baseline baseline.json` |
 
@@ -106,6 +106,11 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
   whatever departs from it: a new talker pair, an operation a pair never did,
   a write from a station that never wrote. It also suggests which stations are
   the HMI and the PLCs, so `--hmi` becomes optional.
+- **Known vulnerabilities** — `pyscan cve import` reads the NVD's CVE feeds and
+  CISA's known-exploited catalog from files carried in, never from the
+  network. Each identified device is then matched by its vendor, product and
+  firmware, with what the match rests on and the known-exploited ones first.
+  [How it matches](#known-vulnerabilities).
 - **SIEM forwarding** — pyscan is not a SIEM; it feeds the one a SOC already
   runs (Splunk, Sentinel, Elastic, QRadar, Wazuh). `--siem` streams every alert
   as CEF, or as JSON with ECS field names, over syslog (UDP or TCP) or into a
@@ -147,7 +152,7 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 
 ```bash
 pip install -e ".[dev,tui]"     # or: make dev
-pytest -q                        # 850 tests (8 need the Rust core), 94% covered
+pytest -q                        # 908 tests (8 need the Rust core), 94% covered
 ```
 
 ### The offline demo — no network, no privileges, sixty seconds
@@ -365,11 +370,14 @@ pyscan desktop --browser        # the same console in your default browser
 | Sweep | A network of up to a /16, with discovery. What it finds joins the inventory |
 | SIEM | Forwarding destinations, each with its counters, plus a test event that shows the exact line sent |
 | Reports | Markdown incident reports written from a monitor run, which you can copy, save or download |
-| Lab | Two practice captures of one plant, in six steps: learn the baseline from the normal shift, replay the attack against it, acknowledge or accept, write the report, test the SIEM |
+| Lab | Two practice captures of one plant, in seven steps: learn the baseline from the normal shift, replay the attack against it, acknowledge or accept, check the controllers against a practice feed of advisories, write the report, test the SIEM |
+| Vulnerabilities | Which published advisories name a device of the inventory, from NVD and CISA feeds imported as files. Known exploited first, each match saying whether the firmware is affected or needs checking. The Inventory faceplate shows the worst one. See [Known vulnerabilities](#known-vulnerabilities) |
 | Users | On a served console, for administrators: who may sign in and with which role. Add an account, change a role, reset a password, sign someone out, disable an account |
 
 `Alt+1` to `Alt+9`, and `Alt+0` for Reports, move between the first ten; the
-Lab and Users are one click on the bar. On a served console, the bar and each
+Lab, Vulnerabilities and Users are one click on the bar. When the window is too
+narrow for every display, the bar scrolls sideways and keeps the current one in
+view. On a served console, the bar and each
 display show only what the signed-in role may do: a viewer sees no Scan, no
 Sweep and no acknowledge button. Once sensors report from more than one site,
 Inventory and Baseline show a site picker, and the monitor filters and tags its
@@ -643,6 +651,73 @@ built on the assumption that someone else can reach the port
 
 Not done yet: certificate renewal (a sensor is enrolled again before its
 825 days are up).
+
+### Known vulnerabilities
+
+The Vulnerabilities display, and `pyscan cve` on the command line, say which
+published advisories name a device of the inventory. pyscan fetches nothing.
+Someone downloads the feeds on a machine with internet access and carries
+them in:
+
+- **The NVD's CVE JSON 2.0 feeds**: the yearly files from the NVD's Data Feeds
+  page (`nvdcve-2.0-2025.json.gz`), or answers saved from its CVE API,
+  gzipped or not. The retired 1.1 format is refused, with a message.
+- **CISA's Known Exploited Vulnerabilities catalog**, in JSON. The NVD's
+  records carry a copy of the listing too. When the catalog is imported, it
+  wins.
+
+```bash
+pyscan cve import nvdcve-2.0-*.json.gz known_exploited_vulnerabilities.json
+pyscan cve status                 # what is on file, and the last imports
+pyscan cve list --exploited       # the advisories that name a device, the most urgent first
+```
+
+A console running on the same data folder shows an import at once. In the
+console, **Import a feed** takes a file of up to 512 MiB and needs an analyst
+or above; a larger file goes through the command line. Every import is
+audited. A newer revision of a CVE replaces an older one, whatever order the
+files come in, and a CVE the NVD has rejected is withdrawn.
+
+How a device is matched (`domain/vulns.py`, `server/advisories.py`):
+
+- **Only a device that said what it is.** Its vendor, product and firmware
+  come from its own OT protocol, seen passively or read by an identification
+  scan. The rest are counted, not guessed at.
+- **The device's names become the ones advisories use.** For example,
+  Rockwell Automation becomes `rockwellautomation`, and a 1756-L8x controller
+  becomes `controllogix_5580`. A Siemens order number such as `6ES7 214-…`
+  becomes `s7-1200`, and a Schneider `BMX P34` becomes `modicon_m340`. Any
+  other product is folded into one word.
+- **Only vulnerable configurations count.** Each CPE marked `vulnerable` in an
+  advisory is checked against the vendor and the product, including the
+  product's `_firmware` name. When a CPE names models one by one, it must name
+  this device's model. Ranges use the NVD's start and end bounds. Versions
+  compare number by number, so `V4.2`, `rev 4.2` and `4.2.0` read alike.
+- **Each match says what it rests on.** **Affected** means the firmware is in
+  the range, or every version is affected. **Check firmware** means the
+  firmware is not known or cannot be compared. A known firmware outside the
+  range is not reported.
+- **The most urgent comes first.** Known exploited first, then affected, then
+  by CVSS score (3.1, else 4.0, 3.0 or 2).
+
+What it does not do:
+
+- It does not match IT software from a scan's service banners; it matches OT
+  devices only.
+- It matches by product family. An advisory's hardware condition (the
+  firmware "running on" a given module) is not checked. pyscan may name an
+  advisory that a particular hardware variant escapes, but it does not miss
+  one because of that.
+
+A feed is someone else's file, so it is read as hostile. It is decompressed to
+at most 1 GiB, with gzip bombs stopped. A malformed item is skipped and
+counted. Summaries and reference lists are capped, and only `https://` and
+`http://` references become links. Every piece of text goes through
+`safe_text` and the page renders it as text.
+
+The Lab's step **Check the controllers against advisories** imports a practice
+feed instead. Its made-up advisories have CVE ids from the year 0000, name the
+lab's own controllers, and say they are not real vulnerabilities.
 
 ### Live capture and Npcap
 
@@ -1051,6 +1126,7 @@ src/pyscan/
 │   ├── oui.py                     curated MAC prefixes of ICS vendors (no download)
 │   ├── attack_ics.py              ATT&CK for ICS: techniques, tactics, deviation mapping
 │   ├── sensor_link.py             ★ the sensor protocol: frames, messages, every field checked
+│   ├── vulns.py                   ★ NVD and KEV feeds read as hostile, CPE and version ranges, matching
 │   └── ot_traffic.py              ★ a synthetic plant, a normal shift and an attack, byte for byte
 ├── application/                orchestration, still no I/O of its own
 │   ├── scan_service.py            single host: concurrency, pacing, retries
@@ -1069,7 +1145,7 @@ src/pyscan/
 │   └── output/                    theme (the shared look) · table · json · csv · network_*
 │                                  packet_table · alert_console · baseline_table
 │                                  incident_report · siem · sniff_tui · monitor_tui
-├── cli/                        main (Typer) · sensor (enroll, run, status) · users · banner
+├── cli/                        main (Typer) · sensor (enroll, run, status) · users · cve · banner
 └── server/                     the console: a second front end over the same core
     ├── config.py                  one instance: mode, data folder, the names it answers to
     ├── security.py                ★ Host, Origin and session, checked on every request
@@ -1080,10 +1156,12 @@ src/pyscan/
     ├── jobs.py · events.py        long work on threads; live updates for each client
     ├── store.py                   SQLite, versioned schema: runs, alarms, timeline, assets and
     │                              their changes, baseline versions, reports, audit, sensors
-    │                              and their enrollments, accounts; every row carries its site
+    │                              and their enrollments, accounts, advisories; every row of a
+    │                              site's own carries its site
     ├── captures.py                the captures on file, paged without loading them
     ├── siem_hub.py                SIEM destinations, open for the console's lifetime
     ├── sensors.py                 ★ the sensor listener: enrollment, sessions, revocation, sites
+    ├── advisories.py              feeds imported and audited; which devices each advisory names
     ├── views.py                   how rows leave the console: device text made inert
     ├── system.py                  what this computer can capture with, Npcap included
     ├── runner.py · desktop.py     uvicorn on a bound socket; the pywebview window
@@ -1290,7 +1368,7 @@ Every push and pull request runs the full set:
 | --- | --- | --- |
 | Lint | ruff (`E,F,I,UP,B,SIM,C4`) | style, bug patterns, modern idiom |
 | Types | **mypy `--strict`** | the whole `src/` tree, no escapes |
-| Tests | pytest · cargo test | **850 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13; 36 Rust tests for the capture core |
+| Tests | pytest · cargo test | **908 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13; 36 Rust tests for the capture core |
 | Coverage | pytest-cov | **94%**, gated — the build fails below 85% |
 | Static analysis | bandit | insecure API use |
 | Semantic analysis | CodeQL | injection and taint flow, weekly as well as per-push |
