@@ -1,4 +1,5 @@
-// The displays, in the order of the display keys (Alt+1 to Alt+9, then Alt+0).
+// The displays, in the order of the display keys (Alt+1 to Alt+9, then Alt+0);
+// any past the tenth are reached from the bar, with no key.
 
 import baseline from "./baseline.js";
 import captures from "./captures.js";
@@ -8,7 +9,8 @@ import monitor from "./monitor.js";
 import overview from "./overview.js";
 import reports from "./reports.js";
 import scan from "./scan.js";
+import sensors from "./sensors.js";
 import siem from "./siem.js";
 import sweep from "./sweep.js";
 
-export const SCREENS = [overview, monitor, inventory, baseline, captures, scan, sweep, siem, lab, reports];
+export const SCREENS = [overview, monitor, inventory, baseline, sensors, captures, scan, sweep, siem, reports, lab];

@@ -73,6 +73,7 @@ export async function acceptDeviation(alertId) {
           h("dt", {}, "Protocol"), h("dd", {}, edge.protocol),
           h("dt", {}, "Operation"), h("dd", {}, opWord(edge.op)),
           h("dt", {}, "Alarm"), h("dd", {}, plan.summary),
+          plan.site ? [h("dt", {}, "Site"), h("dd", {}, plan.site)] : null,
           h("dt", {}, "Baseline"), h("dd", {}, `Version ${plan.from_version} is kept as it is; version ${plan.to_version} adds this.`),
           plan.closes > 1 ? [h("dt", {}, "Closes"), h("dd", {}, `${plural(plan.closes, "open alarm")} for this pair and operation`)] : null),
         h("div", { class: "caution", role: "note" },

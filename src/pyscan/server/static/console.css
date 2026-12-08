@@ -221,6 +221,7 @@ main { overflow: auto; padding: 20px var(--gap) 28px; outline: none; }
   margin-bottom: 16px;
 }
 .display-head p { color: var(--steel); }
+.title-row { display: flex; align-items: baseline; gap: 18px; flex-wrap: wrap; }
 .display-actions { display: flex; gap: 8px; align-items: center; }
 
 .grid-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--gap); }
@@ -534,6 +535,24 @@ button.dev-mark:hover:not(:disabled) { background: var(--ground); }
 /* A jump from a matrix mark lands here; it has to show where, even after a click. */
 .alarm[tabindex="-1"]:focus { outline: 2px solid var(--signal); outline-offset: -2px; }
 .learn-progress:empty { display: none; }
+
+/* ------------------------------------------------------------------------
+ * Sensors and sites. A sensor reporting is the normal state, so it is drawn
+ * like any other: ink, no colour. One that has stopped reporting is a site
+ * the console no longer sees, which takes the attention colour; shape and
+ * word say the same, for anyone who cannot tell the colour.
+ * ---------------------------------------------------------------------- */
+.sensor-state { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.sensor-shape { width: 1em; text-align: center; }
+.sensor-state.connected { color: var(--ink); }
+.sensor-state.waiting { color: var(--steel); }
+.sensor-state.offline { color: var(--high); font-weight: 600; }
+.sensor-state.revoked { color: var(--steel); }
+tr.retired td { color: var(--steel); }
+tr.retired .alarm-route { color: var(--steel); font-weight: 400; }
+label.site-pick { display: inline-flex; align-items: center; gap: 8px; }
+label.site-pick > span { color: var(--steel); font-size: var(--t-small); }
+.tag.site { color: var(--ink); }
 
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
