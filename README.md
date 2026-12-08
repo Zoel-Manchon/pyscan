@@ -36,7 +36,7 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 | **The one idea** | The engine never changes. A new scan technique is a new file and one `@register` line. A new output format is one interface. A whole second product — the IDS — is a new rule module over decoders that already existed. |
 | **Where the line is** | Probing (I/O) is kept apart from identifying (pure logic). The domain knows nothing about sockets, files, the terminal or Typer, so every rule and every codec is testable in memory. |
 | **Built with** | Python 3.11+ · asyncio · Typer · rich · Textual. The console adds FastAPI, uvicorn and pywebview, and ships as `pyscan.exe`. scapy is optional: the raw SYN scan, and live capture on Windows and macOS. So is a Rust capture core (`pyscan-capture`): libpcap on its own thread, with a kernel filter, on every OS. |
-| **Quality** | **663 tests** and 36 Rust tests, **93% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
+| **Quality** | **743 tests** and 36 Rust tests, **93% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
 | **OT posture** | Read-only, and meant for simulators. On live ICS gear the scan can *be* the incident. |
 | **Try it** | `pip install -e ".[desktop]"` then `pyscan desktop`, and follow the Lab screen. Or, in a terminal: `pyscan lab capture.pcap`, then `pyscan baseline learn capture-normal.pcap` and `pyscan monitor capture.pcap --baseline baseline.json` |
 
@@ -145,7 +145,7 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 
 ```bash
 pip install -e ".[dev,tui]"     # or: make dev
-pytest -q                        # 663 tests (8 need the Rust core), 93% covered
+pytest -q                        # 743 tests (8 need the Rust core), 93% covered
 ```
 
 ### The offline demo — no network, no privileges, sixty seconds
@@ -1188,7 +1188,7 @@ Every push and pull request runs the full set:
 | --- | --- | --- |
 | Lint | ruff (`E,F,I,UP,B,SIM,C4`) | style, bug patterns, modern idiom |
 | Types | **mypy `--strict`** | the whole `src/` tree, no escapes |
-| Tests | pytest · cargo test | **663 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13; 36 Rust tests for the capture core |
+| Tests | pytest · cargo test | **743 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13; 36 Rust tests for the capture core |
 | Coverage | pytest-cov | **93%**, gated — the build fails below 85% |
 | Static analysis | bandit | insecure API use |
 | Semantic analysis | CodeQL | injection and taint flow, weekly as well as per-push |
