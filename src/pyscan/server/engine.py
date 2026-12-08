@@ -25,10 +25,11 @@ from collections import Counter, deque
 from collections.abc import Callable, Coroutine, Generator, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from pyscan import __version__
 from pyscan.adapters.capture.live_capture import live_capture
+from pyscan.adapters.capture.pacing import paced
 from pyscan.adapters.capture.pcap_reader import open_capture
 from pyscan.adapters.capture.pcap_writer import PcapWriter, write_pcap
 from pyscan.adapters.discovery.tcp_ping import TcpPingDiscovery
@@ -41,8 +42,8 @@ from pyscan.application.monitor_service import MonitorService
 from pyscan.application.scan_service import ScanService
 from pyscan.application.sweep_service import SweepService
 from pyscan.domain import ot_traffic
-from pyscan.domain.inventory import Asset, Change, Inventory, known_from_json
-from pyscan.domain.learned_baseline import Matrix, Suggestion, Watcher, edge_from_key
+from pyscan.domain.inventory import Inventory, known_from_json
+from pyscan.domain.learned_baseline import Matrix, Watcher, edge_from_key
 from pyscan.domain.models import PortResult, PortState, ScanReport, ScanTarget
 from pyscan.domain.ot_detect import Alert, Baseline, Detector, Severity
 from pyscan.domain.ot_ports import SERVICE_PROTOCOLS, all_port_numbers, port_name, protocol_for
@@ -58,7 +59,11 @@ from pyscan.server.errors import ConfirmationRequired, EngineError, NotFound
 from pyscan.server.events import EventBus
 from pyscan.server.jobs import Job, JobError, JobManager
 from pyscan.server.siem_hub import SiemHub
-from pyscan.server.store import SYSTEM, Actor, AlertState, PassiveAsset, Row, RunStatus, Store
+from pyscan.server.store import SYSTEM, Actor, AlertState, Row, RunStatus, Store, change_row
+from pyscan.server.views import alert_json, asset_json, change_json, scan_json, suggestion_json, texts
+
+if TYPE_CHECKING:
+    from pyscan.server.sensors import SensorHub
 
 Frame = tuple[float, int, bytes]
 FrameStream = Iterator[Frame | None]
@@ -74,6 +79,7 @@ RECORD_BYTES = 1024**3  # and bytes
 LIVE_ROWS = 25  # packets one recording update shows
 
 MONITOR_KINDS = ("replay", "watch")
+REPORT_KINDS = (*MONITOR_KINDS, "sensor")
 LEARN_SECONDS = (10, 7 * 24 * 3600)  # the shortest and longest live learning window
 
 TECHNIQUES: dict[str, str] = {
@@ -95,67 +101,6 @@ class LabCapture:
     normal: Row  # a normal shift, to learn the baseline from
     hmi: str
     plcs: str
-
-
-# ---------------------------------------------------------------------------
-# serialising for the API: everything that came off the network is made inert
-# ---------------------------------------------------------------------------
-_ALERT_TEXT = ("src", "dst", "protocol", "summary", "technique", "action")
-
-
-def alert_json(row: Row) -> Row:
-    out = dict(row)
-    for key in _ALERT_TEXT:
-        out[key] = safe_text(out.get(key))
-    out["key"] = _texts(out.get("key") or ())
-    for note in out.get("notes", []):
-        note["text"] = safe_text(note["text"])
-    return out
-
-
-def _texts(values: Iterable[Any]) -> list[str]:
-    return [safe_text(str(value)) for value in values]
-
-
-def asset_json(row: Row) -> Row:
-    out = dict(row)
-    for key in ("address", "mac", "vendor", "role", "role_evidence"):
-        if out.get(key) is not None:
-            out[key] = safe_text(out[key])
-    out["services"] = {port: safe_text(text) for port, text in (out.get("services") or {}).items()}
-    out["protocols"] = _texts(out.get("protocols") or ())
-    out["peers"] = _texts(out.get("peers") or ())
-    identity = out.get("identity")
-    if isinstance(identity, dict):
-        out["identity"] = {key: safe_text(value) for key, value in identity.items() if value is not None}
-    return out
-
-
-def change_json(row: Row) -> Row:
-    out = dict(row)
-    for key in ("address", "kind", "summary", "protocol", "old_value", "new_value"):
-        if out.get(key) is not None:
-            out[key] = safe_text(out[key])
-    return out
-
-
-def suggestion_json(suggestion: Suggestion) -> Row:
-    return {
-        "hmi": _texts(suggestion.hmi),
-        "engineering": _texts(suggestion.engineering),
-        "plcs": _texts(suggestion.plcs),
-        "others": _texts(suggestion.others),
-        "authorised": _texts(suggestion.authorised),
-        "evidence": {safe_text(address): safe_text(why) for address, why in suggestion.evidence.items()},
-    }
-
-
-def scan_json(row: Row) -> Row:
-    out = dict(row)
-    for key in ("host", "ip", "service", "product", "version", "banner"):
-        if out.get(key) is not None:
-            out[key] = safe_text(out[key])
-    return out
 
 
 def _sentence(text: str) -> str:
@@ -235,9 +180,33 @@ class Engine:
         abandoned = self.store.abandon_running()
         if abandoned:
             self.store.add_timeline("System", f"{abandoned} run(s) were still running when pyscan last stopped", SYSTEM)
+        self.sensors: SensorHub | None = self._sensor_hub() if config.sensor_port is not None else None
         self.siem.start()
 
+    def _sensor_hub(self) -> SensorHub:
+        """The listener for sensors at other sites, started; the console's CA is made on first use."""
+        try:
+            from pyscan.adapters.sensor.pki import Authority, PkiError
+            from pyscan.server.sensors import SensorError, SensorHub, sensor_address
+        except ImportError as exc:
+            raise EngineError("Taking sensors needs the cryptography package: pip install 'pyscan[server]'.") from exc
+        config = self.config
+        bind = config.sensor_bind or config.bind
+        try:
+            address = sensor_address(bind, config.extra_hosts, config.sensor_address)
+            authority = Authority(config.data_dir / "sensors", [address, "localhost", "127.0.0.1"])
+        except (PkiError, SensorError) as exc:
+            raise EngineError(str(exc)) from exc
+        except ValueError as exc:  # LinkError: an address no sensor could connect to
+            raise EngineError(str(exc)) from exc
+        hub = SensorHub(self.store, self.bus, self.siem, authority, bind=bind, port=config.sensor_port or 0,
+                        address=address)
+        hub.start()
+        return hub
+
     def close(self) -> None:
+        if self.sensors is not None:
+            self.sensors.close()
         self.jobs.shutdown()
         self.siem.close()
         self.captures.close()
@@ -257,6 +226,8 @@ class Engine:
             "capture": system.capture(),
             "elevated": system.elevated(),
             "siem": self.siem.summary(),
+            "sensors": self.sensors.summary() if self.sensors is not None else None,
+            "sites": self.store.sites(),
             "jobs": [{"id": job.run_id, "kind": job.kind} for job in self.jobs.running()],
             "alerts": self.store.alert_counts(),
             "captures": {
@@ -409,28 +380,7 @@ class Engine:
     @staticmethod
     def _paced(source: Iterator[Frame], speed: float) -> Generator[Frame | None, None, None]:
         """Replay at capture speed (times `speed`), with None heartbeats while it waits."""
-        started = time.monotonic()
-        first: float | None = None
-        shift = 0.0  # gaps longer than MAX_GAP are shortened, and the clock with them
-        previous = 0.0
-        try:
-            for frame in source:
-                ts = frame[0]
-                if first is None:
-                    first = previous = ts
-                gap = ts - previous
-                if gap > MAX_GAP:
-                    shift += gap - MAX_GAP
-                previous = ts
-                due = started + (ts - first - shift) / speed
-                while (wait := due - time.monotonic()) > 0:
-                    yield None  # lets MonitorService ask whether to stop
-                    time.sleep(min(wait, 0.1))
-                yield frame
-        finally:
-            close = getattr(source, "close", None)
-            if close is not None:
-                close()
+        return paced(source, speed, max_gap=MAX_GAP)
 
     def _start_monitor(
         self,
@@ -536,22 +486,46 @@ class Engine:
     def _save_inventory(self, inventory: Inventory, run_id: int) -> None:
         changes, touched = inventory.take()
         if changes:
-            self.store.add_asset_changes(run_id, [_change_row(change) for change in changes])
+            self.store.add_asset_changes(run_id, [change_row(change) for change in changes])
         for asset in touched:
-            self.store.see_passive(_passive_row(asset))
+            self.store.see_passive(asset.sighting())
         if changes or touched:
-            self.bus.publish("assets", {"run": run_id, "changes": len(changes)})
+            self.bus.publish("assets", {"run": run_id, "changes": len(changes), "site": self.config.site})
 
-    def asset_changes(self, address: str | None = None, limit: int = 200) -> list[Row]:
-        return [change_json(row) for row in self.store.asset_changes(address, limit)]
+    def asset_changes(self, address: str | None = None, limit: int = 200, site: str | None = None) -> list[Row]:
+        return [change_json(row) for row in self.site_store(site).asset_changes(address, limit)]
 
     # -- the learned baseline -----------------------------------------------
-    def learned(self) -> dict[str, Any]:
+    def site_store(self, site: str | None) -> Store:
+        """The store as one site sees it; this console's own site when None."""
+        return self.store if not site else self.store.for_site(site)
+
+    def sites(self) -> list[dict[str, Any]]:
+        """Every site, this console's own first, with its sensors and the newest baseline version."""
+        sensors = self.sensors.sensors()["sensors"] if self.sensors is not None else []
+        out = []
+        for site in self.store.sites():
+            mine = [sensor for sensor in sensors if sensor["site"] == site and sensor["state"] != "revoked"]
+            current = self.store.for_site(site).baseline_version()
+            out.append({"name": safe_text(site), "local": site == self.config.site, "sensors": len(mine),
+                        "connected": sum(sensor["state"] == "connected" for sensor in mine),
+                        "baseline": int(current["version"]) if current else None})
+        return out
+
+    def _baseline_changed(self, site: str) -> None:
+        if self.sensors is not None:
+            self.sensors.baseline_changed(site)
+
+    def learned(self, site: str | None = None) -> dict[str, Any]:
         """The versions, the newest one's summary and suggestions, and any learning under way."""
-        current = self.store.baseline_version()
+        store = self.site_store(site)
+        current = store.baseline_version()
+        local = store.site == self.config.site
         out: dict[str, Any] = {
-            "versions": [self._version_json(row) for row in self.store.baselines()],
-            "learning": [job.run_id for job in self.jobs.running() if job.kind == "learn"],
+            "site": safe_text(store.site),
+            "local": local,
+            "versions": [self._version_json(row) for row in store.baselines()],
+            "learning": [job.run_id for job in self.jobs.running() if job.kind == "learn"] if local else [],
             "current": None,
         }
         if current is not None:
@@ -566,8 +540,8 @@ class Engine:
         return {**row, "author": safe_text(row["author"]), "origin": safe_text(row["origin"]),
                 "note": safe_text(row["note"])}
 
-    def learned_matrix(self, version: int | None = None) -> dict[str, Any]:
-        row = self.store.baseline_version(version)
+    def learned_matrix(self, version: int | None = None, site: str | None = None) -> dict[str, Any]:
+        row = self.site_store(site).baseline_version(version)
         if row is None:
             raise NotFound("There is no learned baseline yet." if version is None else
                            f"There is no baseline version {version}.")
@@ -575,7 +549,7 @@ class Engine:
         edges = [
             {"src": safe_text(edge.src), "dst": safe_text(edge.dst), "protocol": edge.protocol,
              "op": edge.op.value, "count": stats.count, "first": stats.first, "last": stats.last,
-             "names": _texts(stats.names)}
+             "names": texts(stats.names)}
             for edge, stats in sorted(matrix.edges.items())
         ]
         return {**self._version_json(row), "packets": matrix.packets, "edges": edges,
@@ -654,7 +628,8 @@ class Engine:
                 "Baseline", f"Learned version {row['version']}: {row['edges']} edges from {learner.packets} "
                 f"OT packets ({origin})", actor, job.run_id,
             )
-            self.bus.publish("baseline", {"version": row["version"]})
+            self.bus.publish("baseline", {"version": row["version"], "site": self.config.site})
+            self._baseline_changed(self.config.site)
             return {**summary, "version": row["version"]}
 
         return self._start("learn", actor, params, work, close_source, audit=("baseline.learn.start", origin))
@@ -675,9 +650,11 @@ class Engine:
         edge = edge_from_key(alert["key"])
         if edge is None:
             raise EngineError("This alarm does not name a talker pair and an operation the baseline can hold.")
-        current = self.store.baseline_version()
+        site = str(alert["site"])
+        store = self.site_store(site)
+        current = store.baseline_version()
         if current is None:
-            raise EngineError("There is no learned baseline to accept it into: learn one first.")
+            raise EngineError(f"Site {site} has no learned baseline to accept it into: learn one first.")
         version = int(current["version"])
         alike = self.store.open_deviations_like(alert_id)
         matrix = Matrix.from_json(current["matrix"])
@@ -690,6 +667,7 @@ class Engine:
             "summary": safe_text(alert["summary"]),
             "edge": {"src": safe_text(edge.src), "dst": safe_text(edge.dst), "protocol": edge.protocol,
                      "op": edge.op.value},
+            "site": safe_text(site),
             "from_version": version,
             "to_version": version + 1,
             "closes": len(alike),
@@ -699,15 +677,16 @@ class Engine:
                 "Accepting a deviation changes the baseline: confirm it in the console first.", plan
             )
         accepted = matrix.accept(edge.key, time.time())
-        row = self.store.add_baseline(actor, f"accepted alert {alert_id}",
-                                      f"Accepted: {alert['summary']}"[:500], accepted.to_json())
-        self.store.audit(actor, "baseline.accept", f"version {row['version']}", alert_id=alert_id,
-                         edge=list(edge.key), from_version=version)
-        self.store.add_timeline(
+        row = store.add_baseline(actor, f"accepted alert {alert_id}",
+                                 f"Accepted: {alert['summary']}"[:500], accepted.to_json())
+        store.audit(actor, "baseline.accept", f"version {row['version']}", alert_id=alert_id,
+                    edge=list(edge.key), from_version=version)
+        store.add_timeline(
             "Baseline", f"Accepted alarm {alert_id} into version {row['version']}: {edge.src} -> {edge.dst} "
             f"{edge.protocol} {edge.op.value}", actor, alert["run_id"],
         )
-        self.bus.publish("baseline", {"version": row["version"]})
+        self.bus.publish("baseline", {"version": row["version"], "site": site})
+        self._baseline_changed(site)
         closed = self.set_alert_state(alike, AlertState.CLOSED, actor)
         return {"version": int(row["version"]), "added": True, "closed": closed}
 
@@ -724,8 +703,8 @@ class Engine:
             self.bus.publish("alerts.state", {"ids": moved, "state": state.value})
         return moved
 
-    def acknowledge_all(self, severity: str | None, actor: Actor) -> list[int]:
-        return self.set_alert_state(self.store.open_alert_ids(severity), AlertState.ACKNOWLEDGED, actor)
+    def acknowledge_all(self, severity: str | None, actor: Actor, site: str | None = None) -> list[int]:
+        return self.set_alert_state(self.store.open_alert_ids(severity, site=site), AlertState.ACKNOWLEDGED, actor)
 
     def add_alert_note(self, alert_id: int, text: str, actor: Actor) -> Row:
         note = self.store.add_alert_note(alert_id, actor, text.strip())
@@ -995,14 +974,14 @@ class Engine:
                                      protocols=protocols)
         self.store.add_scan_results(run_id, kept)
         if kept:
-            self.bus.publish("assets", {"run": run_id})
+            self.bus.publish("assets", {"run": run_id, "site": self.config.site})
         return {"hosts": len(reports), "open": open_count, "kept": len(kept), "states": dict(states)}
 
     def scan_results(self, run_id: int) -> list[Row]:
         return [scan_json(row) for row in self.store.scan_results(run_id)]
 
-    def assets(self) -> list[Row]:
-        return [asset_json(row) for row in self.store.assets()]
+    def assets(self, site: str | None = None) -> list[Row]:
+        return [asset_json(row) for row in self.site_store(site).assets()]
 
     # -- the lab ------------------------------------------------------------
     LAB_HMI = ot_traffic.HMI
@@ -1044,12 +1023,12 @@ class Engine:
         run = self.store.run(run_id)
         if run is None:
             raise NotFound(f"There is no run {run_id}.")
-        if run["kind"] not in MONITOR_KINDS:
-            raise EngineError("Reports are written from a monitor run: a replay or a watch.")
+        if run["kind"] not in REPORT_KINDS:
+            raise EngineError("Reports are written from a monitor run: a replay, a watch or a sensor's run.")
         detector = self._detectors.get(run_id) or self._rebuild(run)
         body = build_report(detector, self._report_timeline(run_id))
         title = body.splitlines()[0].lstrip("# ").strip()
-        row = self.store.add_report(run_id, actor, title, body)
+        row = self.store.for_site(run["site"]).add_report(run_id, actor, title, body)
         self.store.audit(actor, "report.write", title, run_id=run_id, report_id=row["id"])
         self.store.add_timeline("Report", f"Wrote {title} from run {run_id}", actor, run_id)
         self.bus.publish("report", {"id": row["id"]})
@@ -1094,29 +1073,3 @@ def _closer(source: object) -> Callable[[], None]:
                 method()
 
     return close
-
-
-def _change_row(change: Change) -> Row:
-    return {"address": change.address, "ts": change.ts, "kind": change.kind.value, "summary": change.summary,
-            "protocol": change.protocol, "old_value": change.before, "new_value": change.after}
-
-
-def _passive_row(asset: Asset) -> PassiveAsset:
-    role, evidence = asset.role
-    identity = None
-    if asset.identity is not None:
-        found = asset.identity
-        identity = {"vendor": found.vendor, "product": found.product, "firmware": found.firmware,
-                    "serial": found.serial, "source": found.source}
-    return PassiveAsset(
-        address=asset.address,
-        first_seen=asset.first_seen,
-        last_seen=asset.last_seen,
-        protocols=frozenset(asset.protocols),
-        peers=frozenset(asset.peers),
-        role=role.value,
-        role_evidence=evidence,
-        mac=None if asset.shared_mac else asset.mac,
-        vendor=asset.vendor,
-        identity=identity,
-    )

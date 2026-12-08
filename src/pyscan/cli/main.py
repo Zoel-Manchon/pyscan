@@ -48,6 +48,7 @@ from pyscan.application.monitor_service import MonitorService
 from pyscan.application.scan_service import ScanService
 from pyscan.application.sweep_service import SweepService
 from pyscan.cli.banner import render as render_banner
+from pyscan.cli.sensor import DEFAULT_CONSOLE_PORT, sensor_app
 from pyscan.domain.inventory import Inventory, Known, known_from_json
 from pyscan.domain.learned_baseline import Matrix, Watcher
 from pyscan.domain.models import Protocol, ScanTarget
@@ -56,6 +57,7 @@ from pyscan.domain.ot_traffic import HMI, LINE_PLC, OUTSTATION, PLC, RTU, build_
 from pyscan.domain.packet import Packet, decode
 from pyscan.domain.port_spec import parse_port_spec
 from pyscan.domain.ports import NetworkSink, ResultSink
+from pyscan.domain.sensor_link import LinkError, host_port
 from pyscan.domain.targets import expand_targets
 from pyscan.domain.top_ports import top_ports
 
@@ -545,6 +547,7 @@ siem_app = typer.Typer(
     help="Check the path from pyscan to a SIEM before an exercise relies on it.",
 )
 app.add_typer(siem_app, name="siem")
+app.add_typer(sensor_app, name="sensor", rich_help_panel="Console")
 
 
 @siem_app.command("test")
@@ -575,6 +578,24 @@ def siem_test(
 
 
 _CONSOLE_HINT = "The console needs its extra: pip install 'pyscan[desktop]' (or 'pyscan[server]' without the window)."
+_SENSORS_HELP = "Also take sensors from other sites here, over mutual TLS: a port, or HOST:PORT."
+_SENSOR_ADDRESS_HELP = "The name or address sensors use to reach --sensors (default: the address it listens on)."
+
+
+def _sensor_listen(text: str | None, default_host: str) -> tuple[str, int] | None:
+    """Read --sensors: PORT listens on the console's own address, HOST:PORT where it says."""
+    if text is None:
+        return None
+    text = text.strip()
+    if text.isdigit():
+        port = int(text)
+        if not 0 <= port <= 65535:
+            raise typer.BadParameter(f"{text} is not a port from 0 to 65535.", param_hint="--sensors")
+        return default_host, port
+    try:
+        return host_port(text, DEFAULT_CONSOLE_PORT)
+    except LinkError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--sensors") from exc
 
 
 @app.command(rich_help_panel="Console")
@@ -585,6 +606,8 @@ def desktop(
     browser: bool = typer.Option(
         False, "--browser", help="Open the console in the default browser instead of its own window."
     ),
+    sensors: str | None = typer.Option(None, "--sensors", metavar="[HOST:]PORT", help=_SENSORS_HELP),
+    sensor_address: str | None = typer.Option(None, "--sensor-address", metavar="NAME", help=_SENSOR_ADDRESS_HELP),
 ) -> None:
     """Open the console: every pyscan feature in one window.
 
@@ -594,14 +617,16 @@ def desktop(
     """
     try:
         from pyscan.server.desktop import DesktopError, run_desktop
+        from pyscan.server.errors import EngineError
         from pyscan.server.runner import ServeError
         from pyscan.server.store import StoreError
     except ImportError:
         _fail(_CONSOLE_HINT)
         return
+    listen = _sensor_listen(sensors, "127.0.0.1")
     try:
-        code = run_desktop(data_dir, browser=browser)
-    except (DesktopError, ServeError, StoreError) as exc:
+        code = run_desktop(data_dir, browser=browser, sensors=listen, sensor_address=sensor_address)
+    except (DesktopError, ServeError, StoreError, EngineError) as exc:
         _fail(str(exc))
         return
     raise typer.Exit(code)
@@ -617,6 +642,8 @@ def server(
     data_dir: Path | None = typer.Option(None, "--data-dir", help="Where the database and captures live."),
     tls_cert: Path | None = typer.Option(None, "--tls-cert", help="Certificate (PEM) to serve HTTPS."),
     tls_key: Path | None = typer.Option(None, "--tls-key", help="Private key (PEM) for --tls-cert."),
+    sensors: str | None = typer.Option(None, "--sensors", metavar="[HOST:]PORT", help=_SENSORS_HELP),
+    sensor_address: str | None = typer.Option(None, "--sensor-address", metavar="NAME", help=_SENSOR_ADDRESS_HELP),
 ) -> None:
     """Serve the console to browsers.
 
@@ -627,11 +654,13 @@ def server(
     try:
         from pyscan.server.config import Mode, default_data_dir, is_every_address, is_loopback
         from pyscan.server.engine import Engine
+        from pyscan.server.errors import EngineError
         from pyscan.server.runner import ServeError, bind, make_config, serve_forever
         from pyscan.server.store import StoreError
     except ImportError:
         _fail(_CONSOLE_HINT)
         return
+    listen = _sensor_listen(sensors, host)
     if (tls_cert is None) != (tls_key is None):
         raise typer.BadParameter("Give --tls-cert and --tls-key together.")
     names = tuple(name.strip().lower() for name in allow_host if name.strip())
@@ -641,10 +670,10 @@ def server(
         sock = bind(host, port)
         config = make_config(
             sock, data_dir or default_data_dir(), mode=Mode.SERVER, bind_host=host, extra_hosts=names,
-            tls=tls_cert is not None,
+            tls=tls_cert is not None, sensors=listen, sensor_address=sensor_address,
         )
         engine = Engine(config)
-    except (ServeError, StoreError) as exc:
+    except (ServeError, StoreError, EngineError) as exc:
         _fail(str(exc))
         return
     if not is_loopback(host) and tls_cert is None:
@@ -652,6 +681,8 @@ def server(
             "Warning: without --tls-cert the sign-in token crosses the network in clear text.", style=theme.HIGH
         ))
     _done(f"pyscan console on {config.base_url}")
+    if engine.sensors is not None:
+        _done(f"Sensors connect to {engine.sensors.address}:{engine.sensors.port} (mutual TLS, the console's own CA)")
     _next_step("Sign a browser in", config.launch_url)
     _out.print(
         Text("Keep that link private: anyone with it can drive this console. Ctrl+C stops it.", style=theme.MUTED)

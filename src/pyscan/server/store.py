@@ -52,7 +52,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from pyscan.domain.inventory import stronger_role
+from pyscan.domain.inventory import Change, Sighting, stronger_role
 from pyscan.domain.ot_detect import Alert
 
 Row = dict[str, Any]
@@ -209,6 +209,39 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
             UNIQUE (site, version)
         )""",
     ),
+    (  # 3: sensors at other sites, their enrollments, and alarms by site
+        """CREATE TABLE sensors (
+            id {pk},
+            name TEXT NOT NULL,
+            site TEXT NOT NULL,
+            fingerprint TEXT NOT NULL UNIQUE,
+            hostname TEXT NOT NULL,
+            enrolled_at REAL NOT NULL,
+            enrolled_by TEXT NOT NULL,
+            revoked_at REAL,
+            revoked_by TEXT,
+            last_seen REAL,
+            last_remote TEXT,
+            epoch TEXT,
+            last_seq INTEGER NOT NULL DEFAULT 0,
+            session TEXT,
+            run_id INTEGER REFERENCES runs (id),
+            status TEXT NOT NULL DEFAULT '{}'
+        )""",
+        """CREATE TABLE enrollments (
+            id {pk},
+            name TEXT NOT NULL,
+            site TEXT NOT NULL,
+            token_hash TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            expires_at REAL NOT NULL,
+            created_by TEXT NOT NULL,
+            used_at REAL,
+            cancelled_at REAL,
+            sensor_id INTEGER REFERENCES sensors (id)
+        )""",
+        "CREATE INDEX alerts_site ON alerts (site, id)",
+    ),
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -256,22 +289,6 @@ ACTIVE_SOURCES = frozenset({"scan", "sweep"})
 MAX_PEERS = 64
 
 
-@dataclass(frozen=True, slots=True)
-class PassiveAsset:
-    """What the passive inventory hands the store about one address."""
-
-    address: str
-    first_seen: float
-    last_seen: float
-    protocols: frozenset[str]
-    peers: frozenset[str]
-    role: str
-    role_evidence: str
-    mac: str | None = None
-    vendor: str | None = None
-    identity: dict[str, Any] | None = None
-
-
 def _dumps(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), sort_keys=True)
 
@@ -284,6 +301,7 @@ class Store:
     def __init__(self, path: Path | str, *, site: str = "local", sensor: str = "local") -> None:
         self.site = site
         self.sensor = sensor
+        self._view = False
         self._lock = threading.RLock()
         try:
             if str(path) != ":memory:":
@@ -355,8 +373,35 @@ class Store:
             return self._schema_version()
 
     def close(self) -> None:
+        if self._view:
+            return  # the connection belongs to the store this view was made from
         with self._lock:
             self._db.close()
+
+    def for_site(self, site: str, sensor: str | None = None) -> Store:
+        """The same database seen from another site (and sensor): what a sensor's rows are written through.
+
+        The view shares this store's connection and lock, so it costs nothing
+        and is safe from any thread; closing it leaves the connection open.
+        """
+        sensor = sensor or self.sensor
+        if site == self.site and sensor == self.sensor:
+            return self
+        view = object.__new__(Store)
+        view.site = site
+        view.sensor = sensor
+        view._view = True
+        view._lock = self._lock
+        view._db = self._db
+        return view
+
+    def sites(self) -> list[str]:
+        """Every site this database holds anything for, this store's own first."""
+        rows = self._all(
+            "SELECT site FROM sensors UNION SELECT site FROM baselines UNION SELECT site FROM assets "
+            "UNION SELECT site FROM runs"
+        )
+        return [self.site, *sorted({row["site"] for row in rows} - {self.site})]
 
     # -- settings -----------------------------------------------------------
     def get_setting(self, key: str, default: Any = None) -> Any:
@@ -390,6 +435,117 @@ class Store:
             row["detail"] = _loads(row["detail"])
         return rows
 
+    # -- sensors and their enrollments ----------------------------------------
+    def add_enrollment(self, name: str, site: str, token_hash: str, expires_at: float, actor: Actor) -> Row:
+        with self._tx() as db:
+            row = db.execute(
+                "INSERT INTO enrollments (name, site, token_hash, created_at, expires_at, created_by) "
+                "VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
+                (name, site, token_hash, time.time(), expires_at, actor.principal),
+            ).fetchone()
+        return _enrollment(dict(row))
+
+    def enrollment(self, enrollment_id: int) -> Row | None:
+        row = self._one("SELECT * FROM enrollments WHERE id = ?", (enrollment_id,))
+        return dict(row) if row is not None else None
+
+    def pending_enrollments(self, now: float) -> list[Row]:
+        """Tokens issued and still usable: not used, not cancelled, not expired."""
+        rows = self._all(
+            "SELECT * FROM enrollments WHERE used_at IS NULL AND cancelled_at IS NULL AND expires_at > ? "
+            "ORDER BY id",
+            (now,),
+        )
+        return [_enrollment(row) for row in rows]
+
+    def cancel_enrollment(self, enrollment_id: int, now: float) -> Row | None:
+        with self._tx() as db:
+            row = db.execute(
+                "UPDATE enrollments SET cancelled_at = ? WHERE id = ? AND used_at IS NULL AND cancelled_at IS NULL "
+                "RETURNING *",
+                (now, enrollment_id),
+            ).fetchone()
+        return _enrollment(dict(row)) if row is not None else None
+
+    def enroll_sensor(self, enrollment_id: int, token_hash: str, fingerprint: str, hostname: str,
+                      now: float) -> Row | None:
+        """Use an enrollment once and record the sensor it made, in one transaction.
+
+        None when the enrollment is gone, used, cancelled, expired or the hash
+        does not match: two sensors racing with one token cannot both win.
+        """
+        with self._tx() as db:
+            claimed = db.execute(
+                "UPDATE enrollments SET used_at = ? WHERE id = ? AND token_hash = ? AND used_at IS NULL "
+                "AND cancelled_at IS NULL AND expires_at > ? RETURNING *",
+                (now, enrollment_id, token_hash, now),
+            ).fetchone()
+            if claimed is None:
+                return None
+            row = db.execute(
+                "INSERT INTO sensors (name, site, fingerprint, hostname, enrolled_at, enrolled_by) "
+                "VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
+                (claimed["name"], claimed["site"], fingerprint, hostname, now, claimed["created_by"]),
+            ).fetchone()
+            db.execute("UPDATE enrollments SET sensor_id = ? WHERE id = ?", (row["id"], enrollment_id))
+        return _sensor(dict(row))
+
+    def sensors(self) -> list[Row]:
+        return [_sensor(row) for row in self._all("SELECT * FROM sensors ORDER BY site, name, id")]
+
+    def sensor_by_id(self, sensor_id: int) -> Row | None:
+        row = self._one("SELECT * FROM sensors WHERE id = ?", (sensor_id,))
+        return _sensor(row) if row is not None else None
+
+    def sensor_by_fingerprint(self, fingerprint: str) -> Row | None:
+        row = self._one("SELECT * FROM sensors WHERE fingerprint = ?", (fingerprint,))
+        return _sensor(row) if row is not None else None
+
+    def sensor_name_taken(self, site: str, name: str, now: float) -> bool:
+        """Whether a sensor still enrolled, or a token still usable, already has this name at this site."""
+        row = self._one(
+            "SELECT (SELECT COUNT(*) FROM sensors WHERE site = ? AND name = ? AND revoked_at IS NULL) + "
+            "(SELECT COUNT(*) FROM enrollments WHERE site = ? AND name = ? AND used_at IS NULL "
+            "AND cancelled_at IS NULL AND expires_at > ?) AS n",
+            (site, name, site, name, now),
+        )
+        return bool(row and row["n"])
+
+    def sensor_connected(self, sensor_id: int, *, epoch: str, session: str, run_id: int, remote: str,
+                         now: float) -> int:
+        """Record a sensor's new link; return the highest item number held from its spool.
+
+        A different epoch is a different spool, whose numbers start again.
+        """
+        with self._tx() as db:
+            row = db.execute("SELECT epoch, last_seq FROM sensors WHERE id = ?", (sensor_id,)).fetchone()
+            last = int(row["last_seq"]) if row is not None and row["epoch"] == epoch else 0
+            db.execute(
+                "UPDATE sensors SET epoch = ?, last_seq = ?, session = ?, run_id = ?, last_seen = ?, "
+                "last_remote = ? WHERE id = ?",
+                (epoch, last, session, run_id, now, remote, sensor_id),
+            )
+        return last
+
+    def sensor_seen(self, sensor_id: int, status: dict[str, Any], now: float) -> None:
+        with self._tx() as db:
+            db.execute("UPDATE sensors SET status = ?, last_seen = ? WHERE id = ?",
+                       (_dumps(status), now, sensor_id))
+
+    def sensor_stored(self, sensor_id: int, seq: int, now: float) -> None:
+        """The items up to `seq` from the sensor's current spool are stored."""
+        with self._tx() as db:
+            db.execute("UPDATE sensors SET last_seq = MAX(last_seq, ?), last_seen = ? WHERE id = ?",
+                       (seq, now, sensor_id))
+
+    def revoke_sensor(self, sensor_id: int, actor: Actor, now: float) -> Row | None:
+        with self._tx() as db:
+            row = db.execute(
+                "UPDATE sensors SET revoked_at = ?, revoked_by = ? WHERE id = ? AND revoked_at IS NULL RETURNING *",
+                (now, actor.principal, sensor_id),
+            ).fetchone()
+        return _sensor(dict(row)) if row is not None else None
+
     # -- runs ---------------------------------------------------------------
     def start_run(self, kind: str, actor: Actor, params: dict[str, Any]) -> int:
         with self._tx() as db:
@@ -404,6 +560,12 @@ class Store:
     def update_run(self, run_id: int, summary: dict[str, Any]) -> None:
         with self._tx() as db:
             db.execute("UPDATE runs SET summary = ? WHERE id = ?", (_dumps(summary), run_id))
+
+    def resume_run(self, run_id: int) -> None:
+        """A run that stopped when its sensor lost the link goes on when the same sensor run reconnects."""
+        with self._tx() as db:
+            db.execute("UPDATE runs SET status = ?, ended_at = NULL, error = NULL WHERE id = ?",
+                       (RunStatus.RUNNING.value, run_id))
 
     def finish_run(self, run_id: int, status: RunStatus, error: str | None = None) -> None:
         with self._tx() as db:
@@ -468,6 +630,7 @@ class Store:
         run_id: int | None = None,
         before: int | None = None,
         category: str | None = None,
+        site: str | None = None,
         limit: int = 200,
     ) -> list[Row]:
         """Newest first. `before` pages back by id, so a page never shifts as alerts arrive."""
@@ -478,9 +641,9 @@ class Store:
             "SELECT a.*, (SELECT COUNT(*) FROM alert_notes n WHERE n.alert_id = a.id) AS note_count "
             "FROM alerts a WHERE a.state IN (?, ?, ?) "
             "AND (? IS NULL OR a.severity = ?) AND (? IS NULL OR a.run_id = ?) AND (? IS NULL OR a.id < ?) "
-            "AND (? IS NULL OR a.category = ?) "
+            "AND (? IS NULL OR a.category = ?) AND (? IS NULL OR a.site = ?) "
             "ORDER BY a.id DESC LIMIT ?",
-            (*slots, severity, severity, run_id, run_id, before, before, category, category, limit),
+            (*slots, severity, severity, run_id, run_id, before, before, category, category, site, site, limit),
         )
         return [_alert(row) for row in rows]
 
@@ -521,19 +684,20 @@ class Store:
                     out.setdefault(row[0], []).append(alert_id)
         return out
 
-    def open_alert_ids(self, severity: str | None = None, limit: int = 10_000) -> list[int]:
+    def open_alert_ids(self, severity: str | None = None, limit: int = 10_000, site: str | None = None) -> list[int]:
         rows = self._all(
-            "SELECT id FROM alerts WHERE state = ? AND (? IS NULL OR severity = ?) ORDER BY id LIMIT ?",
-            (AlertState.NEW.value, severity, severity, limit),
+            "SELECT id FROM alerts WHERE state = ? AND (? IS NULL OR severity = ?) AND (? IS NULL OR site = ?) "
+            "ORDER BY id LIMIT ?",
+            (AlertState.NEW.value, severity, severity, site, site, limit),
         )
         return [int(row["id"]) for row in rows]
 
     def open_deviations_like(self, alert_id: int, limit: int = 10_000) -> list[int]:
-        """The deviations not yet closed that name the same pair and operation as this one, itself included."""
+        """The deviations not yet closed that name the same pair and operation at the same site, itself included."""
         rows = self._all(
-            "SELECT id FROM alerts WHERE category = 'deviation' AND state != ? AND alert_key = "
-            "(SELECT alert_key FROM alerts WHERE id = ?) ORDER BY id LIMIT ?",
-            (AlertState.CLOSED.value, alert_id, limit),
+            "SELECT a.id FROM alerts a JOIN alerts o ON o.id = ? WHERE a.category = 'deviation' AND a.state != ? "
+            "AND a.alert_key = o.alert_key AND a.site = o.site ORDER BY a.id LIMIT ?",
+            (alert_id, AlertState.CLOSED.value, limit),
         )
         return [int(row["id"]) for row in rows]
 
@@ -652,7 +816,7 @@ class Store:
                 ),
             )
 
-    def see_passive(self, asset: PassiveAsset) -> None:
+    def see_passive(self, asset: Sighting) -> None:
         """Merge what the passive inventory learned about one address."""
         fields = ["protocols", "peers", "role"]
         if asset.mac:
@@ -817,6 +981,24 @@ def _merge_sources(sources: dict[str, list[str]], fields: Iterable[str], source:
     for name in fields:
         merged[name] = sorted({*merged.get(name, []), source})
     return merged
+
+
+def change_row(change: Change) -> Row:
+    """An inventory change as `add_asset_changes` takes it."""
+    return {"address": change.address, "ts": change.ts, "kind": change.kind.value, "summary": change.summary,
+            "protocol": change.protocol, "old_value": change.before, "new_value": change.after}
+
+
+def _sensor(row: Row) -> Row:
+    out = dict(row)
+    out["status"] = _loads(out.get("status")) or {}
+    return out
+
+
+def _enrollment(row: Row) -> Row:
+    out = dict(row)
+    out.pop("token_hash", None)  # a hash of a secret has no business leaving the store
+    return out
 
 
 def _run(row: Row) -> Row:

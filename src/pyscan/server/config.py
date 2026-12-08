@@ -90,6 +90,10 @@ class ServerConfig:
     sensor: str = "local"
     # Largest capture a browser may upload, in bytes.
     max_upload: int = 2 * 1024**3
+    # Where sensors at other sites connect, when this console takes them: None takes none.
+    sensor_bind: str | None = None
+    sensor_port: int | None = None
+    sensor_address: str | None = None  # the address an enrollment token names; derived from the bind if None
 
     @property
     def scheme(self) -> str:
