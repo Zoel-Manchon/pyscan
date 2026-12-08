@@ -12,6 +12,12 @@ the console got), then send the spool's items a batch at a time, each batch
 acknowledged before the next. A lost link is retried after a delay that
 doubles up to five minutes, with jitter so a site's sensors do not all come
 back at once; nothing is lost meanwhile, because the spool keeps it.
+
+Renewing happens on the reporting link, at most once per link: when the
+sensor's certificate has `RENEW_DAYS` or fewer left and the console said it
+renews, the sensor makes a new key and asks. What comes back is kept only if
+it is for that key and issued by the CA the sensor already trusts; the next
+link presents it.
 """
 
 from __future__ import annotations
@@ -41,7 +47,8 @@ HEARTBEAT_SECONDS = 15.0
 ACK_SECONDS = 60.0
 FIRST_DELAY, LAST_DELAY = 1.0, 300.0
 _JITTER = secrets.SystemRandom()
-_FROM_CONSOLE = frozenset({"ack", "baseline", "learn", "error"})
+_FROM_CONSOLE = frozenset({"ack", "baseline", "learn", "renewed", "error"})
+DAY = 86_400.0
 
 
 class EnrollError(Exception):
@@ -135,6 +142,9 @@ class Uplink:
         self.state = "starting"
         self.acked = 0
         self._acked = asyncio.Event()
+        self._renews = False  # this link's console signs renewals
+        self._asked = False  # a renewal was asked for on this link
+        self._pending: pki.PrivateKey | None = None  # the key a renewal was asked for
 
     def _say(self, state: str) -> None:
         if state != self.state:
@@ -180,6 +190,7 @@ class Uplink:
             self.controls.use_known(welcome.known)
             self.spool.ack(welcome.last_seq)
             self.acked = welcome.last_seq
+            self._renews, self._asked, self._pending = welcome.renews, False, None
             self.connected = True
             version = f", baseline version {welcome.baseline.version}" if welcome.baseline else ", no baseline yet"
             self._say(f"Reporting to {self.identity.console} as {welcome.name} at site {welcome.site}{version}")
@@ -203,12 +214,50 @@ class Uplink:
                 beat = now
                 status = self.controls.status(self.spool.pending, self.spool.dropped)
                 await send(writer, sensor_link.heartbeat(status))
+                await self._maybe_renew(writer)
             batch = self.spool.peek(after=self.acked)
             if not batch:
                 await _sleep(0.5, stop, receiver)
                 continue
             await send(writer, sensor_link.events(batch))
             await self._wait_ack(batch[-1][0], receiver)
+
+    async def _maybe_renew(self, writer: asyncio.StreamWriter) -> None:
+        """Ask for a new certificate when this one is near its end, once per link."""
+        if not self._renews or self._asked:
+            return
+        ends = identities.certificate_expires(self.identity)
+        if ends is None or ends - time.time() > sensor_link.RENEW_DAYS * DAY:
+            return
+        self._asked = True
+        key = pki.new_key()
+        self._pending = key
+        await send(writer, sensor_link.renew(pki.make_csr(key, self.identity.name)))
+        self._log(f"Asked the console to renew this sensor's certificate, which ends {_day(ends)}")
+
+    def _renewed(self, message: Mapping[str, Any]) -> None:
+        key, self._pending = self._pending, None
+        if key is None:
+            self._log("The console sent a certificate this sensor did not ask for: ignored")
+            return
+        try:
+            pem = sensor_link.read_renewed(message)
+            certificate = pki.load_certificate(pem)
+            ca = pki.load_certificate(self.identity.ca_path.read_bytes())
+        except (LinkError, pki.PkiError, OSError) as exc:
+            self._log(f"The renewed certificate cannot be read ({exc}): keeping the current one")
+            return
+        if not (pki.same_key(certificate, key) and pki.issued_by(certificate, ca)):
+            self._log("The renewed certificate does not hold together (key and CA disagree): keeping the current one")
+            return
+        try:
+            identities.stage_renewal(self.identity, pki.key_pem(key), pem)
+            settled = identities.settle(self.identity)
+        except OSError as exc:
+            self._log(f"The renewed certificate cannot be saved ({exc}): keeping the current one")
+            return
+        if settled:
+            self._log(f"Certificate renewed, valid until {_day(pki.expires(certificate))}; the next link uses it")
 
     async def _wait_ack(self, seq: int, receiver: asyncio.Task[None]) -> None:
         deadline = time.monotonic() + ACK_SECONDS
@@ -244,8 +293,14 @@ class Uplink:
                 order = sensor_link.read_learn(message)
                 self.controls.learn(order)
                 self._log(f"Learning for {order.seconds} s, as the console asked")
+            elif kind == "renewed":
+                self._renewed(message)
             else:
                 raise Refused(sensor_link.read_error(message))
+
+
+def _day(ts: float) -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(ts))
 
 
 async def _sleep(seconds: float, stop: Callable[[], bool], task: asyncio.Task[Any] | None = None) -> None:

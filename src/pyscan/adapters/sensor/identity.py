@@ -13,16 +13,24 @@ One folder per sensor, made by `pyscan sensor enroll`:
 The two caches let a sensor that starts while its console is out of reach
 still watch against the site's last baseline, and still know which devices
 are old friends.
+
+A renewed certificate arrives with a key the sensor made for it. Both are
+written first as `sensor-next.key` and `sensor-next.pem`, checked against
+each other and the CA, and only then moved over the current pair, the key
+first. A sensor stopped part way finishes the move when it next starts, and
+a pair that does not hold together is thrown away, leaving the current one.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pyscan.adapters.sensor import pki
 from pyscan.adapters.sensor.pki import write_private
 from pyscan.domain import sensor_link
 from pyscan.domain.inventory import Known, known_from_json
@@ -56,6 +64,14 @@ class Identity:
     @property
     def ca_path(self) -> Path:
         return self.folder / "ca.pem"
+
+    @property
+    def next_key_path(self) -> Path:
+        return self.folder / "sensor-next.key"
+
+    @property
+    def next_cert_path(self) -> Path:
+        return self.folder / "sensor-next.pem"
 
     @property
     def spool_path(self) -> Path:
@@ -106,10 +122,52 @@ def load(folder: Path) -> Identity:
         )
     except (OSError, ValueError, KeyError, TypeError, LinkError) as exc:
         raise IdentityError(f"{path} cannot be read ({exc}). Enroll this sensor again.") from exc
+    settle(identity)
     for needed in (identity.key_path, identity.cert_path, identity.ca_path):
         if not needed.exists():
             raise IdentityError(f"{needed} is missing. Enroll this sensor again.")
     return identity
+
+
+def certificate_expires(identity: Identity) -> float | None:
+    """When the sensor's certificate ends, or None when it cannot be read."""
+    try:
+        return pki.expires(pki.load_certificate(identity.cert_path.read_bytes()))
+    except (OSError, pki.PkiError):
+        return None
+
+
+def stage_renewal(identity: Identity, key: bytes, certificate: str) -> None:
+    """Keep a renewed key and certificate beside the current pair, for `settle` to move into place."""
+    write_private(identity.next_key_path, key)
+    temporary = identity.next_cert_path.with_name(identity.next_cert_path.name + ".tmp")
+    temporary.write_text(certificate, encoding="ascii")
+    os.replace(temporary, identity.next_cert_path)
+
+
+def settle(identity: Identity) -> bool:
+    """Move a staged renewal over the current pair when it holds together; True when it did."""
+    if not identity.next_cert_path.exists():
+        identity.next_key_path.unlink(missing_ok=True)
+        return False
+    # The key moves first, so a sensor stopped between the two moves has the new key in place and the
+    # new certificate still staged.
+    key_path = identity.next_key_path if identity.next_key_path.exists() else identity.key_path
+    try:
+        certificate = pki.load_certificate(identity.next_cert_path.read_bytes())
+        key = pki.load_key(key_path.read_bytes())
+        ca = pki.load_certificate(identity.ca_path.read_bytes())
+        sound = pki.same_key(certificate, key) and pki.issued_by(certificate, ca)
+    except (OSError, pki.PkiError):
+        sound = False
+    if not sound:
+        identity.next_cert_path.unlink(missing_ok=True)
+        identity.next_key_path.unlink(missing_ok=True)
+        return False
+    if key_path == identity.next_key_path:
+        os.replace(identity.next_key_path, identity.key_path)
+    os.replace(identity.next_cert_path, identity.cert_path)
+    return True
 
 
 def save_cache(identity: Identity, baseline: dict[str, Any] | None, known: dict[str, Any] | None) -> None:

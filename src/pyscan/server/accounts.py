@@ -16,9 +16,15 @@ the person at the keyboard, with every permission.
   the next attempt waits. A wrong name and a wrong password take the same
   time and get the same answer, so the answer says nothing about which names
   exist.
-- Sessions live in memory: a restart signs everyone out. Each has its own
+- An account's session is kept in the database as well as in memory, so a
+  restart or an upgrade signs nobody out. Only hashes of its cookie and key
+  are kept: a copy of the database is not a way in. Each session has its own
   cookie (the page) and its own key (the API), so signing one out, or
   disabling an account, ends exactly what it should.
+- Service tokens let another program (a SIEM, a SOAR, a CMDB) read the API
+  without a person's account. A token holds a role up to analyst: it can never
+  transmit or manage. It is shown once, kept as a hash, may expire, and is
+  revoked with one click; each is audited.
 - The last enabled administrator cannot be demoted or disabled, so the
   console never locks itself out; the launch link `pyscan server` prints is
   the way back in for whoever can read the server's output.
@@ -26,6 +32,8 @@ the person at the keyboard, with every permission.
 
 from __future__ import annotations
 
+import base64
+import builtins
 import hashlib
 import hmac
 import secrets
@@ -245,11 +253,19 @@ ABSOLUTE_SECONDS = 12 * 3600
 MAX_SESSIONS = 10_000
 # How soon a change made outside this process (`pyscan users` on the command line) reaches open sessions.
 RECHECK_SECONDS = 15.0
+# How often a session's last activity is written down: often enough for the idle limit, rarely enough to cost nothing.
+TOUCH_SECONDS = 60.0
+PURGE_SECONDS = 3600.0
+
+
+def digest(secret: str) -> str:
+    """What the database keeps of a bearer secret: enough to find it, not enough to use it."""
+    return hashlib.sha256(secret.encode()).hexdigest()
 
 
 @dataclass(slots=True)
 class Session:
-    id: str  # the page's cookie
+    id: str  # the page's cookie; empty for a session found again by its key alone
     key: str  # the API's bearer
     principal: Principal
     remote: str
@@ -257,77 +273,169 @@ class Session:
     seen: float
     lasting: bool = False  # the desktop window's: it lasts as long as the console runs
     checked: float = 0.0  # when the account behind it was last read from the database (monotonic)
+    id_hash: str = ""
+    key_hash: str = ""
+    kept: bool = False  # written to the database, so it outlives a restart
+    stored: float = 0.0  # the last activity written there
+
+    def __post_init__(self) -> None:
+        self.id_hash = self.id_hash or digest(self.id)
+        self.key_hash = self.key_hash or digest(self.key)
+
+
+class SessionVault:
+    """Accounts' sessions in the database, so a restart or an upgrade signs nobody out.
+
+    Only hashes of the cookie and the key are kept. The key is made from the
+    cookie with a secret kept beside them, so a page that reloads after a
+    restart is given its key again; the hash of a cookie gives nothing.
+    """
+
+    def __init__(self, store: Store, resolve: Callable[[int], Principal | None]) -> None:
+        self.store = store
+        self.resolve = resolve
+        self._secret = bytes.fromhex(str(store.setting_once("session_secret", secrets.token_hex(32))))
+
+    def key_for(self, session_id: str) -> str:
+        mac = hmac.new(self._secret, b"pyscan session key\0" + session_id.encode(), hashlib.sha256).digest()
+        return base64.urlsafe_b64encode(mac).rstrip(b"=").decode()
+
+    def save(self, session: Session) -> None:
+        user_id = session.principal.user_id
+        if user_id is not None:
+            self.store.save_session(session.id_hash, session.key_hash, user_id, session.remote, session.created,
+                                    session.seen)
 
 
 class Sessions:
-    """Signed-in sessions, in memory, each found by its cookie or by its key."""
+    """Signed-in sessions, each found by its cookie or by its key: in memory, and in the database when there is one."""
 
     def __init__(self, clock: Callable[[], float] = time.time, idle: float = IDLE_SECONDS,
-                 absolute: float = ABSOLUTE_SECONDS) -> None:
+                 absolute: float = ABSOLUTE_SECONDS, vault: SessionVault | None = None) -> None:
         self._clock = clock
         self._idle = idle
         self._absolute = absolute
+        self.vault = vault
+        # Both indexes are by hash, so a session found again by its key alone is found by its cookie later too.
         self._by_id: dict[str, Session] = {}
         self._by_key: dict[str, Session] = {}
         self._lock = threading.Lock()
+        self._purged = 0.0
+        self._purge()
+
+    def _purge(self) -> None:
+        now = self._clock()
+        if self.vault is not None and now - self._purged >= PURGE_SECONDS:
+            self._purged = now
+            self.vault.store.purge_sessions(now - self._idle, now - self._absolute)
 
     def open(self, principal: Principal, remote: str, *, lasting: bool = False) -> Session:
         now = self._clock()
-        session = Session(secrets.token_urlsafe(32), secrets.token_urlsafe(32), principal, remote, now, now, lasting)
+        session_id = secrets.token_urlsafe(32)
+        kept = self.vault is not None and principal.user_id is not None and not lasting
+        key = self.vault.key_for(session_id) if self.vault is not None and kept else secrets.token_urlsafe(32)
+        session = Session(session_id, key, principal, remote, now, now, lasting, kept=kept, stored=now)
         with self._lock:
-            if len(self._by_id) >= MAX_SESSIONS:  # bounded: the longest idle goes first
+            if len(self._by_id) >= MAX_SESSIONS:  # bounded: the longest idle leaves memory first
                 oldest = min(self._by_id.values(), key=lambda s: s.seen)
-                self._by_id.pop(oldest.id, None)
-                self._by_key.pop(oldest.key, None)
-            self._by_id[session.id] = session
-            self._by_key[session.key] = session
+                self._by_id.pop(oldest.id_hash, None)
+                self._by_key.pop(oldest.key_hash, None)
+            self._by_id[session.id_hash] = session
+            self._by_key[session.key_hash] = session
+        if kept and self.vault is not None:
+            self.vault.save(session)
+            self._purge()
         return session
+
+    def _expired(self, session: Session, now: float) -> bool:
+        return not session.lasting and (now - session.seen > self._idle or now - session.created > self._absolute)
 
     def _live(self, session: Session | None) -> Session | None:
         if session is None:
             return None
         now = self._clock()
-        if not session.lasting and (now - session.seen > self._idle or now - session.created > self._absolute):
+        if self._expired(session, now):
             self._forget(session)
             return None
         session.seen = now
+        if session.kept and self.vault is not None and now - session.stored >= TOUCH_SECONDS:
+            session.stored = now
+            self.vault.store.touch_session(session.id_hash, now)
         return session
+
+    def _restore(self, row: Row | None, *, cookie: str = "", key: str = "") -> Session | None:
+        """A session the database holds but this process has not seen since it started."""
+        if row is None or self.vault is None:
+            return None
+        principal = self.vault.resolve(int(row["user_id"]))
+        if principal is None:  # the account is gone or disabled
+            self.vault.store.delete_session(row["id_hash"])
+            return None
+        key = key or self.vault.key_for(cookie)
+        restored = Session(cookie, key, principal, row["remote"], float(row["created_at"]), float(row["seen_at"]),
+                           id_hash=row["id_hash"], key_hash=row["key_hash"], kept=True, stored=float(row["seen_at"]))
+        with self._lock:
+            known = self._by_id.get(restored.id_hash)
+            if known is not None:  # another request restored it first
+                return known
+            self._by_id[restored.id_hash] = restored
+            self._by_key[restored.key_hash] = restored
+        return restored
 
     def by_cookie(self, cookie: str | None) -> Session | None:
         if not cookie:
             return None
+        hashed = digest(cookie)
         with self._lock:
-            session = self._by_id.get(cookie)
+            session = self._by_id.get(hashed)
+        if session is None and self.vault is not None:
+            session = self._restore(self.vault.store.session_by(id_hash=hashed), cookie=cookie)
+        if session is not None and not session.id:
+            session.id = cookie
         return self._live(session)
 
     def by_key(self, key: str | None) -> Session | None:
         if not key:
             return None
+        hashed = digest(key)
         with self._lock:
-            session = self._by_key.get(key)
+            session = self._by_key.get(hashed)
+        if session is None and self.vault is not None:
+            session = self._restore(self.vault.store.session_by(key_hash=hashed), key=key)
         return self._live(session)
 
-    def _forget(self, session: Session) -> None:
+    def _drop(self, session: Session) -> None:
         with self._lock:
-            self._by_id.pop(session.id, None)
-            self._by_key.pop(session.key, None)
+            self._by_id.pop(session.id_hash, None)
+            self._by_key.pop(session.key_hash, None)
+
+    def _forget(self, session: Session) -> None:
+        self._drop(session)
+        if session.kept and self.vault is not None:
+            self.vault.store.delete_session(session.id_hash)
 
     def close(self, session: Session) -> None:
         self._forget(session)
 
+    def still_kept(self, session: Session) -> bool:
+        """Whether the database still holds a kept session: one signed out from another process is not."""
+        if not session.kept or self.vault is None:
+            return True
+        return self.vault.store.session_by(id_hash=session.id_hash) is not None
+
     def alive(self, session: Session) -> bool:
         """Whether a session still stands and may watch, without counting the question as activity."""
-        now = self._clock()
         with self._lock:
-            known = self._by_id.get(session.id) is session
-        expired = not session.lasting and (now - session.seen > self._idle or now - session.created > self._absolute)
-        return known and not expired and session.principal.can(Permission.VIEW)
+            known = self._by_id.get(session.id_hash) is session
+        return known and not self._expired(session, self._clock()) and session.principal.can(Permission.VIEW)
 
     def close_user(self, user_id: int) -> int:
         with self._lock:
             mine = [s for s in self._by_id.values() if s.principal.user_id == user_id]
         for session in mine:
-            self._forget(session)
+            self._drop(session)
+        if self.vault is not None:
+            return max(self.vault.store.delete_user_sessions(user_id), len(mine))
         return len(mine)
 
     def refresh_user(self, user_id: int, principal: Principal) -> None:
@@ -338,8 +446,18 @@ class Sessions:
                     session.principal = principal
 
     def count(self, user_id: int) -> int:
+        if self.vault is not None:
+            now = self._clock()
+            return self.vault.store.count_sessions(user_id, now - self._idle, now - self._absolute)
         with self._lock:
             return sum(1 for s in self._by_id.values() if s.principal.user_id == user_id)
+
+
+# -- service tokens -------------------------------------------------------------------
+TOKEN_PREFIX = "pyscan_"  # nosec B105 - the public mark every token starts with, not a secret
+# A token is for a program that reads and works alarms: never one that transmits or manages.
+TOKEN_ROLES = (Role.VIEWER, Role.OPERATOR, Role.ANALYST)
+MAX_TOKEN_DAYS = 730
 
 
 # -- the accounts service ----------------------------------------------------------
@@ -349,7 +467,7 @@ class Accounts:
     def __init__(self, store: Store, bus: EventBus | None = None, sessions: Sessions | None = None) -> None:
         self.store = store
         self.bus = bus
-        self.sessions = sessions or Sessions()
+        self.sessions = sessions or Sessions(vault=SessionVault(store, self.principal_of))
         self.by_name = Throttle(limit=5, window=900.0, base_wait=30.0, max_wait=900.0)
         self.by_remote = Throttle(limit=20, window=900.0, base_wait=30.0, max_wait=900.0)
 
@@ -375,6 +493,13 @@ class Accounts:
             "disabled_by": safe_text(user["disabled_by"]) if user["disabled_by"] else None,
             "signed_in": self.sessions.count(int(user["id"])),
         }
+
+    def principal_of(self, user_id: int) -> Principal | None:
+        """What an account may do now, or None once it is disabled or gone."""
+        user = self.store.user_by_id(user_id)
+        if user is None or user["disabled_at"] is not None:
+            return None
+        return principal_for(user)
 
     def _user(self, user_id: int) -> Row:
         user = self.store.user_by_id(user_id)
@@ -439,7 +564,7 @@ class Accounts:
             return session
         session.checked = now
         user = self.store.user_by_id(user_id)
-        if user is None or user["disabled_at"] is not None:
+        if user is None or user["disabled_at"] is not None or not self.sessions.still_kept(session):
             self.sessions.close(session)
             return None
         principal = principal_for(user)
@@ -543,6 +668,53 @@ class Accounts:
         self._changed()
         return closed
 
+    # -- service tokens ------------------------------------------------------------
+    def tokens(self) -> builtins.list[Row]:
+        return [_token_json(row) for row in self.store.tokens()]
+
+    def add_token(self, name: str, role: str, days: int | None, actor: Actor) -> dict[str, Any]:
+        """A new token, shown this once; the console keeps only its hash."""
+        canonical = canonical_name(name)
+        chosen = parse_role(role)
+        if chosen not in TOKEN_ROLES:
+            raise AccountError("A token may be a viewer, an operator or an analyst: never one that scans or manages.")
+        if days is not None and not 1 <= days <= MAX_TOKEN_DAYS:
+            raise AccountError(f"A token lasts from 1 to {MAX_TOKEN_DAYS} days, or until it is revoked.")
+        if self.store.token_by_name(canonical) is not None:
+            raise AccountError(f"There is already a token named {canonical}.")
+        secret = TOKEN_PREFIX + secrets.token_urlsafe(32)
+        expires = time.time() + days * 86400 if days is not None else None
+        row = self.store.add_token(canonical, chosen.value, digest(secret), secret[: len(TOKEN_PREFIX) + 4], expires,
+                                   actor.principal)
+        self.store.audit(actor, "token.add", canonical, role=chosen.value, days=days)
+        self._changed()
+        return {"token": _token_json(row), "secret": secret}
+
+    def revoke_token(self, token_id: int, actor: Actor) -> Row:
+        row = self.store.token_by_id(token_id)
+        if row is None:
+            raise NotFound(f"There is no token {token_id}.")
+        if row["revoked_at"] is None:
+            self.store.revoke_token(token_id, time.time(), actor.principal)
+            self.store.audit(actor, "token.revoke", row["name"])
+            self._changed()
+        return _token_json(self.store.token_by_id(token_id) or row)
+
+    def token_principal(self, candidate: str, remote: str) -> Principal | None:
+        """Who a service token is, if it is one this console issued and still honours."""
+        if not candidate.startswith(TOKEN_PREFIX) or len(candidate) > 128:
+            return None
+        row = self.store.token_by_hash(digest(candidate))
+        now = time.time()
+        if row is None or row["revoked_at"] is not None or (row["expires_at"] is not None and row["expires_at"] <= now):
+            return None
+        role = Role(row["role"])
+        if role not in TOKEN_ROLES:  # pragma: no cover - only TOKEN_ROLES are ever written
+            return None
+        if row["last_used"] is None or now - float(row["last_used"]) >= TOUCH_SECONDS or row["last_remote"] != remote:
+            self.store.touch_token(int(row["id"]), now, remote)
+        return Principal(f"{row['name']} (token)", ROLE_PERMISSIONS[role], role.value, None, "token")
+
     def _keep_an_admin(self, user_id: int) -> None:
         others = [u for u in self.store.users()
                   if u["role"] == Role.ADMIN.value and u["disabled_at"] is None and int(u["id"]) != user_id]
@@ -552,6 +724,26 @@ class Accounts:
     def _changed(self) -> None:
         if self.bus is not None:
             self.bus.publish("users", {"count": self.store.count_users()})
+
+
+def _token_json(row: Row) -> Row:
+    now = time.time()
+    state = ("revoked" if row["revoked_at"] is not None
+             else "expired" if row["expires_at"] is not None and row["expires_at"] <= now else "active")
+    return {
+        "id": row["id"],
+        "name": safe_text(row["name"]),
+        "role": row["role"],
+        "hint": safe_text(row["hint"]),
+        "created_at": row["created_at"],
+        "created_by": safe_text(row["created_by"]),
+        "expires_at": row["expires_at"],
+        "last_used": row["last_used"],
+        "last_remote": safe_text(row["last_remote"]) if row["last_remote"] else None,
+        "revoked_at": row["revoked_at"],
+        "revoked_by": safe_text(row["revoked_by"]) if row["revoked_by"] else None,
+        "state": state,
+    }
 
 
 def with_permissions(principal: Principal, permissions: frozenset[Permission]) -> Principal:

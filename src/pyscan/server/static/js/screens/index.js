@@ -4,6 +4,7 @@
 
 import baseline from "./baseline.js";
 import captures from "./captures.js";
+import data from "./data.js";
 import inventory from "./inventory.js";
 import lab from "./lab.js";
 import monitor from "./monitor.js";
@@ -16,4 +17,4 @@ import sweep from "./sweep.js";
 import users from "./users.js";
 import vulns from "./vulns.js";
 
-export const SCREENS = [overview, monitor, inventory, baseline, sensors, captures, scan, sweep, siem, reports, lab, vulns, users];
+export const SCREENS = [overview, monitor, inventory, baseline, sensors, captures, scan, sweep, siem, reports, lab, vulns, users, data];

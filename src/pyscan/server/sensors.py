@@ -17,6 +17,13 @@ Two kinds of connection arrive:
   fingerprint must name an enrolled sensor that is not revoked; revoking one
   ends its link at once and refuses every later one.
 
+A sensor whose certificate is near its end asks for a new one over that
+authenticated link, once per link, and only within `RENEW_WINDOW_DAYS` of
+the end. The console signs it for the same sensor, audits it, and accepts
+both certificates until the sensor connects with the new one; from then on
+only the new one works. The console's own certificate is renewed the same
+way, from its CA, when the console starts and once a day after.
+
 Each `pyscan sensor run` is one run of kind "sensor", at the sensor's site and
 under its name, so its alarms, assets and counters land in the same tables a
 console's own monitor runs use, and its report is written the same way. A
@@ -55,7 +62,7 @@ from pyscan.domain.sensor_link import EnrollmentToken, Events, Learned, LinkErro
 from pyscan.server.errors import ConfirmationRequired, EngineError, NotFound
 from pyscan.server.events import EventBus
 from pyscan.server.siem_hub import SiemHub
-from pyscan.server.store import Actor, Row, RunStatus, Store, change_row
+from pyscan.server.store import SYSTEM, Actor, Row, RunStatus, Store, change_row
 from pyscan.server.views import alert_json
 
 logger = logging.getLogger(__name__)
@@ -66,6 +73,9 @@ IDLE_SECONDS = 75.0  # a sensor heartbeats every 15 s; this many seconds of sile
 MAX_STRANGERS = 16  # connections without a certificate at once, at most
 STATUS_SECONDS = 5.0  # a sensor's heartbeat is published at most this often
 SITE_LOCAL = "local"
+DAY = 86_400.0
+RENEW_WINDOW_DAYS = sensor_link.RENEW_DAYS + 30  # a little more than sensors wait, for clocks that drift
+SERVER_RENEW_SECONDS = DAY  # how often the console looks at its own certificate's end
 
 
 class SensorError(EngineError):
@@ -111,6 +121,8 @@ class _Session:
     rejected: int = 0
     published: float = 0.0
     ended: str = "disconnected"
+    expires: float | None = None  # when the certificate this link was made with ends
+    renewed: bool = False  # a renewal was asked for on this link
 
 
 class SensorHub:
@@ -141,6 +153,7 @@ class SensorHub:
         self._strangers = 0
         self._requests: dict[int, dict[str, Any]] = {}
         self._request_ids = itertools.count(1)
+        self._context: ssl.SSLContext | None = None
 
     # -- the listener's thread ----------------------------------------------
     def start(self) -> None:
@@ -154,8 +167,9 @@ class SensorHub:
             self._loop = loop
             self._stop = asyncio.Event()
             try:
+                self._context = self.authority.server_context()
                 server = loop.run_until_complete(
-                    asyncio.start_server(self._serve, self.bind, self.port, ssl=self.authority.server_context(),
+                    asyncio.start_server(self._serve, self.bind, self.port, ssl=self._context,
                                          ssl_handshake_timeout=HELLO_SECONDS)
                 )
             except (OSError, ssl.SSLError) as exc:
@@ -165,6 +179,7 @@ class SensorHub:
                 return
             self.port = int(server.sockets[0].getsockname()[1])
             ready.set()
+            self._tasks.add(loop.create_task(self._renew_own()))
             try:
                 loop.run_until_complete(self._stop.wait())
                 server.close()
@@ -179,6 +194,30 @@ class SensorHub:
             exc = failure[0]
             reason = getattr(exc, "strerror", None) or str(exc)
             raise SensorError(f"Cannot listen for sensors on {self.bind}:{self.port}: {reason}.")
+
+    async def _renew_own(self) -> None:
+        """Renew the console's own certificate when it nears its end; the next handshakes present the new one."""
+        if self._stop is None or self._context is None:  # pragma: no cover - started only by start()
+            return
+        while True:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._stop.wait(), timeout=SERVER_RENEW_SECONDS)
+            if self._stop.is_set():
+                return
+            try:
+                renewed = await asyncio.to_thread(self.authority.renew_server)
+                if renewed:
+                    self.authority.reload(self._context)
+            except (PkiError, OSError, ssl.SSLError) as exc:
+                logger.warning("the console's sensor certificate cannot be renewed: %s", exc)
+                continue
+            if renewed:
+                await asyncio.to_thread(self._renewed_own)
+
+    def _renewed_own(self) -> None:
+        self.store.audit(SYSTEM, "sensor.console_renew", "", fingerprint=self.authority.fingerprint,
+                         expires=self.authority.expires)
+        self._changed()
 
     async def _drain(self) -> None:
         for task in list(self._tasks):
@@ -207,6 +246,8 @@ class SensorHub:
         return {
             "listening": f"{self.address}:{self.port}",
             "fingerprint": self.authority.fingerprint,
+            "console_expires": self.authority.expires,
+            "ca_expires": self.authority.ca_expires,
             "sensors": [self._sensor_json(row, sessions.get(row["id"])) for row in self.store.sensors()],
             "pending": [_enrollment_json(row) for row in self.store.pending_enrollments(now)],
         }
@@ -255,6 +296,10 @@ class SensorHub:
             "learned_version": stats.get("learned_version"),
             "rejected": session.rejected if session else 0,
             "fingerprint": row["fingerprint"],
+            "cert_expires": row.get("cert_expires"),
+            # Renewed, and the sensor has not connected with the new certificate yet.
+            "renewal": {"at": row.get("renewed_at"), "expires": row.get("next_expires")}
+            if row.get("next_fingerprint") else None,
         }
 
     def enroll(self, name: str, site: str, confirmed: bool, actor: Actor) -> dict[str, Any]:
@@ -387,7 +432,7 @@ class SensorHub:
             ssl_object = writer.get_extra_info("ssl_object")
             der = ssl_object.getpeercert(binary_form=True) if ssl_object is not None else None
             if der:
-                await self._session(reader, writer, pki.fingerprint(der), remote)
+                await self._session(reader, writer, der, remote)
             else:
                 await self._stranger(reader, writer, remote)
         except LINK_ERRORS as exc:
@@ -433,7 +478,7 @@ class SensorHub:
         except PkiError as exc:
             return sensor_link.error(str(exc))
         sensor = self.store.enroll_sensor(request.enrollment, row["token_hash"], pki.fingerprint(certificate),
-                                          request.hostname, now)
+                                          request.hostname, now, pki.expires(certificate))
         if sensor is None:
             return sensor_link.error("This enrollment token was used a moment ago. Ask for a new one in the console.")
         actor = Actor(f"sensor:{sensor['name']}", remote)
@@ -447,8 +492,9 @@ class SensorHub:
         return sensor_link.enrolled(int(sensor["id"]), sensor["name"], sensor["site"],
                                     pki.certificate_pem(certificate), self.authority.ca_pem)
 
-    async def _session(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, fingerprint: str,
+    async def _session(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, der: bytes,
                        remote: str) -> None:
+        fingerprint = pki.fingerprint(der)
         message = await read_message(reader, frozenset({"hello"}), limit=sensor_link.MAX_ENROLL_FRAME,
                                      timeout=HELLO_SECONDS)
         try:
@@ -463,18 +509,23 @@ class SensorHub:
             await send(writer, sensor_link.error("This console does not accept this sensor's certificate any more: "
                                                  "it was revoked. Enroll the sensor again."))
             return
-        session = await asyncio.to_thread(self._open, row, hello, remote, writer)
+        session = await asyncio.to_thread(self._open, row, hello, remote, writer, fingerprint, pki.expires(der))
         writer_task = asyncio.create_task(self._writer(session))
         try:
             await send(writer, await asyncio.to_thread(self._welcome, session))
             while not writer_task.done():
-                reading = asyncio.create_task(read_message(reader, frozenset({"events", "heartbeat"}),
+                reading = asyncio.create_task(read_message(reader, frozenset({"events", "heartbeat", "renew"}),
                                                            limit=sensor_link.MAX_FRAME, timeout=IDLE_SECONDS))
                 await asyncio.wait({reading, writer_task}, return_when=asyncio.FIRST_COMPLETED)
                 if not reading.done():
                     reading.cancel()
                     break
                 message = reading.result()
+                if message["type"] == "renew":
+                    answer = await asyncio.to_thread(self._renew, session, sensor_link.read_renew(message))
+                    if answer is not None:
+                        session.outbound.put_nowait(answer)
+                    continue
                 if message["type"] == "events":
                     seq = await asyncio.to_thread(self._ingest, session, sensor_link.read_events(message))
                 else:
@@ -496,7 +547,8 @@ class SensorHub:
                 return
             await send(session.writer, message)
 
-    def _open(self, row: Row, hello: sensor_link.Hello, remote: str, writer: asyncio.StreamWriter) -> _Session:
+    def _open(self, row: Row, hello: sensor_link.Hello, remote: str, writer: asyncio.StreamWriter,
+              fingerprint: str, expires: float) -> _Session:
         sensor_id, name, site = int(row["id"]), str(row["name"]), str(row["site"])
         with self._lock:
             old = self._sessions.get(sensor_id)
@@ -517,7 +569,14 @@ class SensorHub:
         last_seq = self.store.sensor_connected(sensor_id, epoch=hello.epoch, session=hello.session, run_id=run_id,
                                                remote=remote, now=time.time())
         session = _Session(sensor_id, name, site, run_id, remote, hello.software, hello.source, view, writer,
-                           asyncio.Queue(), last_seq)
+                           asyncio.Queue(), last_seq, expires=expires)
+        if fingerprint == row.get("next_fingerprint") and self.store.sensor_switched(sensor_id, fingerprint):
+            self.store.audit(actor, "sensor.switch", f"{site}/{name}", sensor=sensor_id, fingerprint=fingerprint,
+                             replaced=row["fingerprint"])
+            view.add_timeline("Sensor", f"Sensor {name} now uses its renewed certificate; the old one no longer "
+                              "works", actor, run_id)
+        elif fingerprint == row["fingerprint"] and row.get("cert_expires") != expires:
+            self.store.sensor_cert_expires(sensor_id, expires)
         run = view.run(run_id)
         session.stats = dict(run["summary"]) if run else {}
         with self._lock:
@@ -528,7 +587,33 @@ class SensorHub:
 
     def _welcome(self, session: _Session) -> dict[str, Any]:
         return sensor_link.welcome(session.sensor_id, session.name, session.site, session.last_seq,
-                                   self._site_baseline(session.site), session.store.known_assets())
+                                   self._site_baseline(session.site), session.store.known_assets(), renews=True)
+
+    def _renew(self, session: _Session, csr: str) -> dict[str, Any] | None:
+        """Sign a renewal for the sensor on this link, once per link and only near its certificate's end."""
+        now = time.time()
+        if session.renewed or session.expires is None or session.expires - now > RENEW_WINDOW_DAYS * DAY:
+            session.rejected += 1
+            logger.warning("ignored a certificate renewal from sensor %s at %s: %s", session.name, session.remote,
+                           "asked twice on one link" if session.renewed else "its certificate is not near its end")
+            return None
+        session.renewed = True
+        try:
+            certificate = self.authority.sign(csr, f"{session.name}.{session.site}")
+        except PkiError as exc:
+            session.rejected += 1
+            logger.warning("refused a certificate renewal from sensor %s: %s", session.name, exc)
+            return None
+        fingerprint, ends = pki.fingerprint(certificate), pki.expires(certificate)
+        if not self.store.sensor_renewed(session.sensor_id, fingerprint, ends, now):
+            return None  # revoked meanwhile
+        actor = Actor(f"sensor:{session.name}", session.remote)
+        self.store.audit(actor, "sensor.renew", f"{session.site}/{session.name}", sensor=session.sensor_id,
+                         fingerprint=fingerprint, expires=ends)
+        session.store.add_timeline("Sensor", f"Sensor {session.name} renewed its certificate, valid until "
+                                   f"{time.strftime('%Y-%m-%d', time.gmtime(ends))}", actor, session.run_id)
+        self._changed()
+        return sensor_link.renewed(pki.certificate_pem(certificate))
 
     def _closed(self, session: _Session) -> None:
         with self._lock:

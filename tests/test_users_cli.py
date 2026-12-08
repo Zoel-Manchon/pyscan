@@ -120,6 +120,45 @@ def test_a_change_from_the_command_line_reaches_a_running_console(tmp_path: Path
         store.close()
 
 
+def test_signing_an_account_out_from_the_command_line(tmp_path: Path) -> None:
+    users(tmp_path, "add", "ana", "--role", "viewer", "--password-stdin", stdin=f"{GOOD}\n")
+    store = Store(tmp_path / "pyscan.db")
+    try:
+        accounts = Accounts(store)
+        session = accounts.sign_in("ana", GOOD, "10.0.0.2")
+        result = users(tmp_path, "sign-out", "Ana")
+        assert result.exit_code == 0 and "Signed ana out of 1 session." in plain(result)
+        assert not accounts.sessions.still_kept(session)
+    finally:
+        store.close()
+    assert users(tmp_path, "sign-out", "nobody").exit_code == 1
+
+
+def test_service_tokens_from_the_command_line(tmp_path: Path) -> None:
+    assert "No service tokens" in plain(users(tmp_path, "token", "list"))
+    made = users(tmp_path, "token", "add", "SIEM", "--role", "analyst", "--days", "30")
+    text = plain(made)
+    assert made.exit_code == 0 and "Made the token siem, an analyst, valid for 30 days" in text
+    secret = re.search(r"(pyscan_[A-Za-z0-9_-]{40,})", text)
+    assert secret is not None and "shown this once" in text
+    forever = plain(users(tmp_path, "token", "add", "cmdb", "--no-expiry"))
+    assert "a viewer, valid until it is revoked" in forever
+    refused = users(tmp_path, "token", "add", "scanner", "--role", "engineer")
+    assert refused.exit_code == 1 and "never one that scans" in plain(refused)
+
+    listed = plain(users(tmp_path, "token", "list"))
+    assert "siem analyst pyscan_" in listed and "never active" in listed
+    store = Store(tmp_path / "pyscan.db")
+    try:
+        assert Accounts(store).token_principal(secret[1], "x") is not None
+        assert users(tmp_path, "token", "revoke", "siem").exit_code == 0
+        assert Accounts(store).token_principal(secret[1], "x") is None
+    finally:
+        store.close()
+    assert "revoked" in plain(users(tmp_path, "token", "list"))
+    assert users(tmp_path, "token", "revoke", "nothing").exit_code == 1
+
+
 def test_pyscan_server_says_how_people_sign_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_serve(engine: Any, sock: Any, *, certfile: Path | None, keyfile: Path | None) -> None:
         sock.close()

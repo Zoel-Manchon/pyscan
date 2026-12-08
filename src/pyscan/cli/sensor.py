@@ -219,11 +219,14 @@ def status(folder: Path | None = _folder_option()) -> None:
         _fail(str(exc))
         return
     baseline, known = identities.load_cache(identity)
+    ends = identities.certificate_expires(identity)
     rows = [
         ("Sensor", f"{identity.name} (number {identity.sensor})"),
         ("Site", identity.site),
         ("Console", identity.console),
         ("Enrolled", time.strftime("%Y-%m-%d %H:%M", time.localtime(identity.enrolled_at))),
+        ("Certificate until", time.strftime("%Y-%m-%d", time.localtime(ends)) + " (renewed on its own from 60 days "
+         "before, while it reports)" if ends else "cannot be read: enroll this sensor again"),
         ("Waiting to send", f"{spool.pending} items"),
         ("Dropped (spool full)", str(spool.dropped)),
         ("Baseline", f"version {baseline.version}, {len(baseline.matrix.edges)} edges" if baseline else

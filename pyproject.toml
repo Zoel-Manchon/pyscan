@@ -132,6 +132,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "C4"]
 "src/pyscan/cli/sensor.py" = ["B008"]
 "src/pyscan/cli/users.py" = ["B008"]
 "src/pyscan/cli/cve.py" = ["B008"]
+"src/pyscan/cli/data.py" = ["B008"]
 
 [tool.mypy]
 python_version = "3.11"

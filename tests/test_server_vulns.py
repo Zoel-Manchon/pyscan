@@ -167,7 +167,7 @@ def test_a_page_cannot_send_more_than_the_limit(client: TestClient, monkeypatch:
 def test_the_schema_holds_advisories(tmp_path: Path) -> None:
     store = Store(tmp_path / "x.db")
     try:
-        assert store.schema_version == SCHEMA_VERSION == 5
+        assert store.schema_version == SCHEMA_VERSION
         assert store.advisory_counts() == {"advisories": 0, "known_exploited": 0, "catalog": 0}
     finally:
         store.close()

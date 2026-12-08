@@ -30,6 +30,7 @@ from pyscan import __version__
 from pyscan.server import runner
 from pyscan.server.api import Console
 from pyscan.server.config import LOOPBACK, Mode, ServerConfig, default_data_dir
+from pyscan.server.datalock import DataLock
 from pyscan.server.engine import Engine
 from pyscan.server.errors import EngineError
 from pyscan.server.store import StoreError
@@ -147,12 +148,19 @@ def run_desktop(
     _quiet_streams(folder)
     if not (browser or self_test) and webview is None:
         webview = load_webview()  # before anything starts: fail early, in one sentence
-    sock = runner.bind(LOOPBACK, 0)
-    config = runner.make_config(sock, folder, mode=Mode.DESKTOP, sensors=sensors, sensor_address=sensor_address)
+    lock = DataLock(folder)
+    if not lock.acquire():
+        raise DesktopError(f"Another pyscan console is already running on {folder}: switch to it, or close it first.")
     try:
-        engine = Engine(config)
-    except (StoreError, EngineError):
-        sock.close()
+        sock = runner.bind(LOOPBACK, 0)
+        config = runner.make_config(sock, folder, mode=Mode.DESKTOP, sensors=sensors, sensor_address=sensor_address)
+        try:
+            engine = Engine(config)
+        except (StoreError, EngineError):
+            sock.close()
+            raise
+    except BaseException:
+        lock.release()
         raise
     server = runner.ServerThread(Console(engine), sock)
     try:
@@ -181,6 +189,7 @@ def run_desktop(
     finally:
         server.stop()
         engine.close()
+        lock.release()
 
 
 def main(argv: list[str] | None = None) -> int:

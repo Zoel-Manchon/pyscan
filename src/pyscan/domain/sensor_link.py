@@ -25,12 +25,21 @@ The exchange, once the sensor holds a certificate:
     heartbeat {status}               ->
                                      <-     baseline {baseline}   (it changed)
                                      <-     learn {request, seconds, note}
+    renew {csr}                      ->     (its certificate is near its end)
+                                     <-     renewed {certificate}
 
 Items are numbered by the sensor's spool, and the console acknowledges the
 highest number it has stored. A sensor that lost its link resends what was
 not acknowledged; the console skips what it already holds. The `epoch` names
 one spool, so a sensor whose spool was wiped starts counting again from 1
 without the console mistaking its new items for old ones.
+
+A certificate lasts a little over two years. When a sensor's has
+`RENEW_DAYS` or fewer left, and the console said in its welcome that it
+renews, the sensor makes a new key and sends a certificate request over the
+link its current certificate already authenticates. The console signs it for
+the same sensor and keeps both certificates valid until the sensor connects
+with the new one: a renewal lost on the way costs nothing.
 
 Enrolling uses a one-time token the console shows once. It names where the
 console listens, the SHA-256 fingerprint of the console's certificate (so the
@@ -70,9 +79,10 @@ MAX_PEM = 16 * 1024
 MAX_TOKEN = 1024
 LATEST = 1e11  # no frame is stamped after the year 5000
 LEARN_SECONDS = (10, 7 * 24 * 3600)  # the shortest and longest learning a console may ask for
+RENEW_DAYS = 60  # a sensor asks for a new certificate when its own has this many days left
 
-SENSOR_MESSAGES = frozenset({"enroll", "hello", "events", "heartbeat"})
-CONSOLE_MESSAGES = frozenset({"enrolled", "welcome", "ack", "baseline", "learn", "error"})
+SENSOR_MESSAGES = frozenset({"enroll", "hello", "events", "heartbeat", "renew"})
+CONSOLE_MESSAGES = frozenset({"enrolled", "welcome", "ack", "baseline", "learn", "renewed", "error"})
 ITEM_KINDS = ("alert", "asset", "change", "stats", "learned")
 CATEGORIES = frozenset({"rule", "deviation", "asset"})
 ENROLLMENT_PREFIX = "pyscan1."
@@ -541,19 +551,41 @@ class Welcome:
     last_seq: int  # the highest item number the console holds from this spool
     baseline: SiteBaseline | None
     known: dict[str, Known] = field(default_factory=dict)  # the site's inventory, as changes are measured
+    renews: bool = False  # the console signs a renewal over this link; an older one does not
 
 
 def welcome(sensor: int, name: str, site: str, last_seq: int, baseline: dict[str, Any] | None,
-            known: dict[str, Any] | None = None) -> dict[str, Any]:
-    return {"type": "welcome", "sensor": sensor, "name": name, "site": site, "last_seq": last_seq,
-            "baseline": baseline, "known": known or {}}
+            known: dict[str, Any] | None = None, *, renews: bool = False) -> dict[str, Any]:
+    message = {"type": "welcome", "sensor": sensor, "name": name, "site": site, "last_seq": last_seq,
+               "baseline": baseline, "known": known or {}}
+    if renews:
+        message["renews"] = True
+    return message
 
 
 def read_welcome(message: Mapping[str, Any]) -> Welcome:
     return Welcome(_int(message, "sensor", 1, 2**31), valid_name(message.get("name")),
                    valid_name(message.get("site"), "site"), _int(message, "last_seq"),
                    read_site_baseline(message.get("baseline")),
-                   known_from_json(message.get("known")))  # bounded, and skips what it cannot read
+                   known_from_json(message.get("known")),  # bounded, and skips what it cannot read
+                   message.get("renews") is True)
+
+
+def renew(csr: str) -> dict[str, Any]:
+    return {"type": "renew", "csr": csr}
+
+
+def read_renew(message: Mapping[str, Any]) -> str:
+    """The certificate request in a renewal, checked for shape; the console checks its signature."""
+    return _pem(message, "csr", "CERTIFICATE REQUEST", MAX_CSR)
+
+
+def renewed(certificate: str) -> dict[str, Any]:
+    return {"type": "renewed", "certificate": certificate}
+
+
+def read_renewed(message: Mapping[str, Any]) -> str:
+    return _pem(message, "certificate", "CERTIFICATE", MAX_PEM)
 
 
 def ack(seq: int) -> dict[str, Any]:

@@ -23,6 +23,7 @@ from pyscan.server.api import Console  # noqa: E402
 from pyscan.server.config import Mode, ServerConfig  # noqa: E402
 from pyscan.server.engine import Engine  # noqa: E402
 from pyscan.server.security import SUBPROTOCOL  # noqa: E402
+from pyscan.server.store import Actor  # noqa: E402
 
 PORT = 8751
 BASE = f"http://127.0.0.1:{PORT}"
@@ -346,5 +347,86 @@ def test_the_desktop_window_has_no_accounts(tmp_path: Path) -> None:
             anonymous = TestClient(Console(engine), base_url=BASE, follow_redirects=False)
             assert anonymous.get("/").status_code == 401  # no sign-in page to send anyone to
             assert anonymous.get("/api/v1/session/options").status_code == 401
+    finally:
+        engine.close()
+
+
+# -- a restart signs nobody out --------------------------------------------------------------
+def test_a_restart_keeps_everyone_signed_in(tmp_path: Path, engine: Engine, admin: TestClient) -> None:
+    make_user(admin, engine, "ana", "analyst")
+    with browser(engine) as client:
+        key = sign_in(client, "ana", GOOD)
+        cookie = client.cookies.get(f"pyscan_session_{PORT}")
+    assert cookie
+    engine.close()
+
+    again = Engine(ServerConfig(data_dir=tmp_path / "data", port=PORT, token="a-new-launch-t0ken", mode=Mode.SERVER))
+    try:
+        with TestClient(Console(again), base_url=BASE, follow_redirects=False) as client:
+            assert client.get("/api/v1/status", headers=as_key(key)).status_code == 200  # an open page goes on
+            client.cookies.set(f"pyscan_session_{PORT}", cookie)
+            assert page_key(client) == key  # a page that reloads gets the same key
+            assert client.get("/api/v1/session", headers=as_key(key)).json()["name"] == "ana"
+            assert client.delete("/api/v1/session", headers=as_key(key)).status_code == 204
+            assert client.get("/api/v1/status", headers=as_key(key)).status_code == 401
+    finally:
+        again.close()
+
+
+# -- service tokens -------------------------------------------------------------------------------
+def test_a_service_token_reads_the_api_with_its_role_and_nothing_else(engine: Engine, admin: TestClient,
+                                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(api_module, "HEARTBEAT_SECONDS", 0.05)
+    refused = admin.post("/api/v1/tokens", json={"name": "scanner", "role": "engineer", "days": 30})
+    assert refused.status_code == 400 and "never one that scans" in refused.json()["detail"]
+    made = admin.post("/api/v1/tokens", json={"name": "SIEM", "role": "analyst", "days": 90})
+    assert made.status_code == 201, made.text
+    secret, token = made.json()["secret"], made.json()["token"]
+    assert token["name"] == "siem" and token["state"] == "active"
+    assert "secret" not in admin.get("/api/v1/tokens").json()[0]
+
+    bearer = {"Authorization": f"Bearer {secret}"}
+    with TestClient(Console(engine), base_url=BASE, follow_redirects=False) as client:
+        who = client.get("/api/v1/session", headers=bearer).json()
+        assert who["name"] == "siem (token)" and who["source"] == "token" and who["role"] == "analyst"
+        assert client.get("/api/v1/alerts", headers=bearer).status_code == 200
+        assert client.put("/api/v1/baseline", json={"hmi": "10.10.10.5", "plcs": ""},
+                          headers=bearer).status_code == 200
+        assert client.post("/api/v1/scans", json={"target": "127.0.0.1", "confirmed": True},
+                           headers=bearer).status_code == 403
+        assert client.get("/api/v1/tokens", headers=bearer).status_code == 403
+        assert client.get("/", headers=bearer).status_code in (303, 401)  # a token is for the API, not the page
+        changed = [e for e in admin.get("/api/v1/audit").json() if e["action"] == "baseline.set"]
+        assert changed and changed[0]["principal"] == "siem (token)"  # the audit names the token
+
+        with client.websocket_connect(EVENTS, subprotocols=[SUBPROTOCOL, f"bearer.{secret}"],
+                                      headers=origin()) as socket:
+            assert socket.receive_json()["kind"] == "hello"
+            assert admin.delete(f"/api/v1/tokens/{token['id']}").json()["state"] == "revoked"
+            with pytest.raises(WebSocketDisconnect):  # revoking ends its stream too
+                for _ in range(200):
+                    socket.receive_json()
+        refused = client.get("/api/v1/alerts", headers=bearer)
+        assert refused.status_code == 401 and "service token is not valid" in refused.text
+    listed = admin.get("/api/v1/tokens").json()
+    assert listed[0]["state"] == "revoked" and listed[0]["last_used"] is not None
+
+
+def test_a_viewer_cannot_see_or_make_tokens(engine: Engine, admin: TestClient) -> None:
+    _, key = make_user(admin, engine, "vera", "viewer")
+    with TestClient(Console(engine), base_url=BASE) as client:
+        assert client.get("/api/v1/tokens", headers=as_key(key)).status_code == 403
+        made = client.post("/api/v1/tokens", json={"name": "x", "role": "viewer"}, headers=as_key(key))
+        assert made.status_code == 403
+
+
+def test_the_desktop_window_has_no_tokens(tmp_path: Path) -> None:
+    engine = Engine(ServerConfig(data_dir=tmp_path / "data", port=PORT, token="launch-t0ken"))
+    try:
+        with TestClient(Console(engine), base_url=BASE) as client:
+            client.headers["Authorization"] = f"Bearer {engine.config.token}"
+            assert client.get("/api/v1/tokens").status_code == 404
+            secret = engine.accounts.add_token("t", "viewer", None, Actor("x"))["secret"]
+            assert client.get("/api/v1/status", headers={"Authorization": f"Bearer {secret}"}).status_code == 401
     finally:
         engine.close()

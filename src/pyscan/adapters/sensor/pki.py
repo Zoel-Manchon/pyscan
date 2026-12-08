@@ -19,6 +19,12 @@ Revocation is the console's own list: it maps each certificate's fingerprint
 to a sensor, and a revoked sensor's link is refused after the handshake. No
 CRL, no OCSP, nothing for a sensor to fetch.
 
+Certificates are renewed before they end, never extended. A sensor asks over
+its authenticated link (`domain.sensor_link`); the console renews its own
+server certificate when it starts, and once a day while it runs, once it is
+within `RENEW_DAYS` of its end. Sensors verify the console against the CA, not
+a pinned certificate, so they notice nothing. No leaf outlives the CA.
+
 Keys are written with mode 0600. On Windows that mode means little; keep the
 data folder where only the account that runs pyscan can read it.
 """
@@ -42,6 +48,8 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 CA_DAYS = 3650
 LEAF_DAYS = 825
+RENEW_DAYS = 60  # a leaf this close to its end is renewed
+DAY = 86_400.0
 ORGANISATION = "pyscan"
 
 PrivateKey = ec.EllipticCurvePrivateKey
@@ -81,6 +89,21 @@ def certificate_pem(certificate: x509.Certificate) -> str:
     return certificate.public_bytes(serialization.Encoding.PEM).decode("ascii")
 
 
+def expires(certificate: x509.Certificate | bytes) -> float:
+    """When a certificate (or its DER) stops being valid, as a Unix time."""
+    try:
+        parsed = x509.load_der_x509_certificate(certificate) if isinstance(certificate, bytes) else certificate
+    except ValueError as exc:
+        raise PkiError("The certificate cannot be read.") from exc
+    return parsed.not_valid_after_utc.timestamp()
+
+
+def due(certificate: x509.Certificate | bytes, now: float | None = None, days: float | None = None) -> bool:
+    """Whether a certificate has `days` (by default `RENEW_DAYS`) or fewer left, and should be renewed."""
+    now = datetime.datetime.now(datetime.UTC).timestamp() if now is None else now
+    return expires(certificate) - now <= (RENEW_DAYS if days is None else days) * DAY
+
+
 def fingerprint(certificate: x509.Certificate | bytes) -> str:
     """SHA-256 of the certificate's DER, lowercase hex: how the console names a sensor's certificate."""
     der = certificate if isinstance(certificate, bytes) else certificate.public_bytes(serialization.Encoding.DER)
@@ -102,9 +125,12 @@ def _name(common: str) -> x509.Name:
                       x509.NameAttribute(NameOID.COMMON_NAME, common[:64])])
 
 
-def _validity(days: int) -> tuple[datetime.datetime, datetime.datetime]:
+def _validity(days: int, ca: x509.Certificate | None = None) -> tuple[datetime.datetime, datetime.datetime]:
     now = datetime.datetime.now(datetime.UTC)
-    return now - datetime.timedelta(minutes=5), now + datetime.timedelta(days=days)
+    end = now + datetime.timedelta(days=days)
+    if ca is not None:
+        end = min(end, ca.not_valid_after_utc)  # a leaf never outlives the CA that vouches for it
+    return now - datetime.timedelta(minutes=5), end
 
 
 def _subject_names(names: Iterable[str]) -> list[x509.GeneralName]:
@@ -146,8 +172,9 @@ def _leaf(
     common: str,
     usage: x509.ObjectIdentifier,
     names: Iterable[str] = (),
+    days: int = LEAF_DAYS,
 ) -> x509.Certificate:
-    start, end = _validity(LEAF_DAYS)
+    start, end = _validity(days, ca)
     builder = (
         x509.CertificateBuilder()
         .subject_name(_name(common))
@@ -192,6 +219,7 @@ class Authority:
 
     def __init__(self, folder: Path, names: Iterable[str]) -> None:
         self.folder = folder
+        self.names = tuple(names)
         self.ca_path = folder / "ca.pem"
         self.ca_key_path = folder / "ca.key"
         self.cert_path = folder / "console.pem"
@@ -205,16 +233,45 @@ class Authority:
             self._ca_key = load_key(self.ca_key_path.read_bytes())
             self.ca = load_certificate(self.ca_path.read_bytes())
             if not (self.cert_path.exists() and self.key_path.exists()):
-                key = new_key()
-                server = _leaf(self._ca_key, self.ca, key.public_key(), "pyscan console",
-                               ExtendedKeyUsageOID.SERVER_AUTH, names)
-                write_private(self.key_path, key_pem(key))
-                self.cert_path.write_text(certificate_pem(server), encoding="ascii")
+                self._issue_server()
             self.certificate = load_certificate(self.cert_path.read_bytes())
+            if not issued_by(self.certificate, self.ca):
+                raise PkiError(f"{self.cert_path} was not issued by {self.ca_path}: remove both and start again.")
+            if not same_key(self.certificate, load_key(self.key_path.read_bytes())):
+                self._issue_server()  # stopped between writing a renewed key and its certificate
+                self.certificate = load_certificate(self.cert_path.read_bytes())
         except OSError as exc:
             raise PkiError(f"The sensor certificates in {folder} cannot be read or written: {exc}.") from exc
-        if not issued_by(self.certificate, self.ca):
-            raise PkiError(f"{self.cert_path} was not issued by {self.ca_path}: remove both and start again.")
+        self.renew_server()
+
+    def _issue_server(self) -> None:
+        key = new_key()
+        server = _leaf(self._ca_key, self.ca, key.public_key(), "pyscan console", ExtendedKeyUsageOID.SERVER_AUTH,
+                       self.names)
+        # The key goes first: a console stopped between the two writes makes a fresh pair at its next start.
+        write_private(self.key_path, key_pem(key))
+        temporary = self.cert_path.with_name(self.cert_path.name + ".tmp")
+        temporary.write_text(certificate_pem(server), encoding="ascii")
+        os.replace(temporary, self.cert_path)
+
+    def renew_server(self, now: float | None = None) -> bool:
+        """Replace the console's own certificate when it is near its end; True when it did."""
+        if not due(self.certificate, now):
+            return False
+        try:
+            self._issue_server()
+            self.certificate = load_certificate(self.cert_path.read_bytes())
+        except OSError as exc:
+            raise PkiError(f"The console's certificate in {self.folder} cannot be renewed: {exc}.") from exc
+        return True
+
+    @property
+    def expires(self) -> float:
+        return expires(self.certificate)
+
+    @property
+    def ca_expires(self) -> float:
+        return expires(self.ca)
 
     @property
     def ca_pem(self) -> str:
@@ -224,6 +281,10 @@ class Authority:
     def fingerprint(self) -> str:
         """The console certificate's fingerprint, which an enrollment token pins."""
         return fingerprint(self.certificate)
+
+    def reload(self, context: ssl.SSLContext) -> None:
+        """Have a listening context present the current certificate to the next peers."""
+        context.load_cert_chain(self.cert_path, self.key_path)
 
     def sign(self, csr_pem: str, common: str) -> x509.Certificate:
         """A client certificate for the key in `csr_pem`, with a subject the console chose."""

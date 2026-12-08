@@ -189,3 +189,85 @@ def reset_password(
         _show_password(made["user"]["name"], made["password"])
 
     _run(data_dir, action)
+
+
+@users_app.command("sign-out")
+def sign_out(name: str = typer.Argument(..., help="The account name."), data_dir: Path | None = _data_option()) -> None:
+    """End every session of an account, at once in a running console too."""
+
+    def action(store: Any, accounts: Any, actor: Any) -> None:
+        closed = accounts.sign_out_everywhere(_user_id(store, name), actor)
+        _out.print(Text(f"Signed {name.strip().lower()} out of {closed} session{'' if closed == 1 else 's'}."))
+
+    _run(data_dir, action)
+
+
+tokens_app = typer.Typer(
+    add_completion=False,
+    no_args_is_help=True,
+    help="Service tokens: how another program (a SIEM, a SOAR, a CMDB) reads the console's API.",
+)
+users_app.add_typer(tokens_app, name="token")
+
+
+@tokens_app.command("add")
+def add_token(
+    name: str = typer.Argument(..., help="What the token is for, e.g. siem or cmdb."),
+    role: str = typer.Option("viewer", "--role", "-r", help="viewer, operator or analyst: a token never scans."),
+    days: int = typer.Option(90, "--days", min=1, max=730, help="How many days it lasts."),
+    no_expiry: bool = typer.Option(False, "--no-expiry", help="Make it last until it is revoked."),
+    data_dir: Path | None = _data_option(),
+) -> None:
+    """Make a service token and print it, this once."""
+
+    def action(_store: Any, accounts: Any, actor: Any) -> None:
+        made = accounts.add_token(name, role, None if no_expiry else days, actor)
+        token = made["token"]
+        lasts = "until it is revoked" if no_expiry else f"for {days} day{'' if days == 1 else 's'}"
+        article = "an" if token["role"][0] in "aeiou" else "a"
+        _out.print(Text(f"Made the token {token['name']}, {article} {token['role']}, valid {lasts}:"))
+        _out.print(Text(f"  {made['secret']}", style=f"bold {theme.ACCENT}"))
+        _out.print(Text("It is shown this once. The program sends it as  Authorization: Bearer <token>",
+                        style=theme.MUTED))
+
+    _run(data_dir, action)
+
+
+@tokens_app.command("list")
+def list_tokens(data_dir: Path | None = _data_option()) -> None:
+    """List the service tokens: role, expiry, and when each was last used."""
+
+    def when(at: float | None, never: str) -> str:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(at)) if at else never
+
+    def action(_store: Any, accounts: Any, _actor: Any) -> None:
+        tokens = accounts.tokens()
+        if not tokens:
+            _out.print(Text("No service tokens. Make one:  pyscan users token add siem --role viewer",
+                            style=theme.MUTED))
+            return
+        table = Table(box=None, header_style=theme.MUTED, pad_edge=False)
+        for column in ("Name", "Role", "Starts", "Expires", "Last used", "State"):
+            table.add_column(column)
+        for token in tokens:
+            table.add_row(safe_cell(token["name"]), token["role"], safe_cell(f"{token['hint']}…"),
+                          when(token["expires_at"], "never"), when(token["last_used"], "never"),
+                          Text(token["state"], style=theme.HIGH if token["state"] != "active" else ""))
+        _out.print(table)
+
+    _run(data_dir, action)
+
+
+@tokens_app.command("revoke")
+def revoke_token(name: str = typer.Argument(..., help="The token's name."),
+                 data_dir: Path | None = _data_option()) -> None:
+    """Revoke a service token: it stops working at once."""
+
+    def action(store: Any, accounts: Any, actor: Any) -> None:
+        row = store.token_by_name(name.strip().lower())
+        if row is None:
+            _fail(f"There is no token named {name.strip()}: see `pyscan users token list`.")
+        accounts.revoke_token(int(row["id"]), actor)
+        _out.print(Text(f"Revoked the token {row['name']}."))
+
+    _run(data_dir, action)

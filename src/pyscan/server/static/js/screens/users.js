@@ -5,6 +5,10 @@
 // first sign-in. A role change, a disable or a reset reaches the person's open
 // sessions at once. Accounts from the identity provider take their role from
 // it; here they can only be disabled.
+//
+// Service tokens are for other programs (a SIEM, a SOAR, a CMDB) that read the
+// API. A token holds a role up to analyst, never one that scans or manages; it
+// is shown once, may expire, and stops working the moment it is revoked.
 
 import { del, get, on, patch, post } from "../api.js";
 import { roleWord } from "../account.js";
@@ -18,10 +22,10 @@ function aRole(role) {
   return `${/^[aeiou]/.test(word) ? "an" : "a"} ${word}`;
 }
 
-async function copy(text, node) {
+async function copy(text, node, what = "one-time password") {
   try {
     await navigator.clipboard.writeText(text);
-    toast("Copied the one-time password.");
+    toast(`Copied the ${what}.`);
   } catch {
     const range = document.createRange();
     range.selectNodeContents(node);
@@ -29,9 +33,22 @@ async function copy(text, node) {
     selection.removeAllRanges();
     selection.addRange(range);
     node.focus();
-    toast("The clipboard is not available here: the password is selected, press Ctrl+C to copy it.", "problem");
+    toast(`The clipboard is not available here: the ${what} is selected, press Ctrl+C to copy it.`, "problem");
   }
 }
+
+// A service token, shown once, with how a program uses it.
+function tokenBox(token, secret, onDone) {
+  const code = h("code", { class: "secret", tabindex: "0", "aria-label": `Service token ${token.name}` }, secret);
+  return h("div", { class: "issued stack" },
+    h("p", {}, h("b", {}, `Service token ${token.name}`), ": put it in the program's settings now. It is not shown again. The program sends it as ", h("code", {}, "Authorization: Bearer <token>"), "."),
+    code,
+    h("div", { class: "row" },
+      h("button", { type: "button", onclick: () => copy(secret, code, "token") }, "Copy"),
+      h("button", { type: "button", class: "quiet", onclick: onDone }, "Done, hide it")));
+}
+
+const EXPIRY = [["30", "30 days"], ["90", "90 days"], ["365", "A year"], ["", "Until it is revoked"]];
 
 // A one-time password, shown once, with what to do with it.
 function secretBox(user, password, onDone) {
@@ -50,7 +67,7 @@ export default {
   needs: "manage",
   accounts: true, // a served console only: the desktop window is the person at its keyboard
   mount(root, { me }) {
-    const view = { users: [] };
+    const view = { users: [], tokens: [] };
     const offs = [];
     const roles = me.roles ?? [];
     const words = Object.fromEntries(roles.map((r) => [r.role, r.words]));
@@ -69,12 +86,23 @@ export default {
     const roleHint = h("span", { class: "hint" });
     const add = h("button", { type: "button", class: "primary" }, "Add the account");
     const added = h("div", { "aria-live": "polite" });
+    const tokenList = h("div");
+    const tokenIssued = h("div", { "aria-live": "polite" });
+    const tokenName = h("input", { id: "token-name", maxlength: "64", placeholder: "e.g. siem", autocomplete: "off", spellcheck: "false", autocapitalize: "none" });
+    const tokenRoles = me.token_roles ?? ["viewer", "operator", "analyst"];
+    const tokenRole = select(tokenRoles.map((r) => [r, roleWord(r)]), "viewer", { id: "token-role" });
+    const tokenDays = select(EXPIRY, "90", { id: "token-days" });
+    const addToken = h("button", { type: "button" }, "Make the token");
 
     root.append(h("div", { class: "grid-main-side" },
       h("div", { class: "stack" },
         h("section", { class: "plate", "aria-labelledby": "users-list" },
           h("div", { class: "plate-head" }, h("h3", { id: "users-list" }, "Accounts")),
-          issued, list)),
+          issued, list),
+        h("section", { class: "plate", "aria-labelledby": "users-tokens" },
+          h("div", { class: "plate-head" }, h("h3", { id: "users-tokens" }, "Service tokens"),
+            h("span", { class: "hint" }, "For programs that read the API: never a scan, never accounts")),
+          tokenIssued, tokenList)),
       h("div", { class: "stack" },
         h("section", { class: "plate", "aria-labelledby": "users-add" },
           h("div", { class: "plate-head" }, h("h3", { id: "users-add" }, "Add an account")),
@@ -83,6 +111,13 @@ export default {
             h("label", { class: "field" }, h("span", {}, "Role"), role, roleHint),
             h("div", { class: "row" }, add),
             added)),
+        h("section", { class: "plate", "aria-labelledby": "users-token-add" },
+          h("div", { class: "plate-head" }, h("h3", { id: "users-token-add" }, "Make a service token")),
+          h("div", { class: "stack" },
+            field("What it is for", tokenName, "A name you will recognise in the audit log, e.g. siem or cmdb"),
+            h("label", { class: "field" }, h("span", {}, "Role"), tokenRole),
+            h("label", { class: "field" }, h("span", {}, "Lasts"), tokenDays),
+            h("div", { class: "row" }, addToken))),
         h("section", { class: "plate", "aria-labelledby": "users-roles" },
           h("div", { class: "plate-head" }, h("h3", { id: "users-roles" }, "Roles")),
           h("dl", { class: "facts roles" },
@@ -152,10 +187,40 @@ export default {
       if (focus) list.querySelector(`[data-focus="${CSS.escape(focus)}"]`)?.focus();
     }
 
+    function tokenState(t) {
+      if (t.state === "revoked") return h("span", { class: "error-text" }, `Revoked ${dateTime(t.revoked_at)} UTC${t.revoked_by ? ` by ${t.revoked_by}` : ""}`);
+      if (t.state === "expired") return h("span", { class: "muted" }, `Expired ${dateTime(t.expires_at)} UTC`);
+      return t.expires_at ? `Active until ${dateTime(t.expires_at)} UTC` : "Active, no expiry";
+    }
+
+    function drawTokens() {
+      if (!view.tokens.length) {
+        replace(tokenList, h("p", { class: "muted" }, "None. A token lets a program such as a SIEM read alarms and the inventory without anyone's account."));
+        return;
+      }
+      const rows = view.tokens.map((t) => {
+        const about = `token-${t.id}-name`;
+        return h("tr", { class: t.state === "active" ? "" : "retired" },
+          h("td", {}, h("span", { class: "alarm-route", id: about }, t.name), h("div", { class: "hint mono" }, `${t.hint}…`)),
+          h("td", {}, roleWord(t.role)),
+          h("td", { title: t.last_used ? `${dateTime(t.last_used)} UTC` : "" }, t.last_used ? [ago(t.last_used), t.last_remote ? h("div", { class: "hint" }, `from ${t.last_remote}`) : null] : "Never"),
+          h("td", {}, tokenState(t), h("div", { class: "hint" }, `made by ${t.created_by}`)),
+          h("td", { class: "row-actions" },
+            t.state === "active" ? h("button", { type: "button", class: "small quiet", "aria-describedby": about, onclick: () => revokeToken(t) }, "Revoke") : null));
+      });
+      replace(tokenList, h("div", { class: "table-wrap" }, h("table", {},
+        h("caption", { class: "visually-hidden" }, "Service tokens"),
+        h("thead", {}, h("tr", {},
+          ["Name", "Role", "Last used", "State"].map((label) => h("th", { scope: "col" }, label)),
+          h("th", { scope: "col" }, h("span", { class: "visually-hidden" }, "Actions")))),
+        h("tbody", {}, rows))));
+    }
+
     async function load() {
       try {
-        view.users = await get("/users");
+        [view.users, view.tokens] = await Promise.all([get("/users"), get("/tokens")]);
         draw();
+        drawTokens();
       } catch (error) {
         problem(error);
       }
@@ -256,6 +321,49 @@ export default {
       }
     }
 
+    async function makeToken() {
+      const wanted = tokenName.value.trim();
+      if (!wanted) {
+        tokenName.setAttribute("aria-invalid", "true");
+        tokenName.focus();
+        return;
+      }
+      tokenName.removeAttribute("aria-invalid");
+      addToken.disabled = true;
+      try {
+        const answer = await post("/tokens", { name: wanted, role: tokenRole.value, days: tokenDays.value ? Number(tokenDays.value) : null });
+        tokenName.value = "";
+        replace(tokenIssued, tokenBox(answer.token, answer.secret, () => replace(tokenIssued)));
+        tokenIssued.querySelector(".secret")?.focus();
+        load();
+      } catch (error) {
+        tokenName.setAttribute("aria-invalid", "true");
+        problem(error);
+      } finally {
+        addToken.disabled = false;
+      }
+    }
+
+    async function revokeToken(t) {
+      const ok = await confirm({
+        title: `Revoke the token ${t.name}?`,
+        body: h("p", {}, "Any program using it is refused from now on, its open event stream included. This cannot be undone: make a new token if it is needed again."),
+        confirmLabel: "Revoke",
+      });
+      if (!ok) return;
+      try {
+        await del(`/tokens/${t.id}`);
+        toast(`The token ${t.name} is revoked.`);
+      } catch (error) {
+        problem(error);
+      }
+      load();
+    }
+
+    addToken.addEventListener("click", makeToken);
+    tokenName.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") makeToken();
+    });
     add.addEventListener("click", addAccount);
     name.addEventListener("keydown", (event) => {
       if (event.key === "Enter") addAccount();

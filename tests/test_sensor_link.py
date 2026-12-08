@@ -84,9 +84,12 @@ def test_truncated_and_random_frames_never_raise_anything_but_link_error() -> No
                                      (2, "asset", sensor_link.asset_body(SIGHTING))])),
         frame_of(sensor_link.hello("1.0", "session-123", "epoch-1234", "eth1")),
         frame_of(sensor_link.heartbeat(Status(True, 10, 2, 0))),
+        frame_of(sensor_link.renew("-----BEGIN CERTIFICATE REQUEST-----\nMIIBkz")),
+        frame_of(sensor_link.renewed("-----BEGIN CERTIFICATE-----\nMIIBkz")),
     ]
     readers = (sensor_link.read_events, sensor_link.read_hello, sensor_link.read_heartbeat,
-               sensor_link.read_enroll, sensor_link.read_welcome, sensor_link.read_learn)
+               sensor_link.read_enroll, sensor_link.read_welcome, sensor_link.read_learn,
+               sensor_link.read_renew, sensor_link.read_renewed)
     for sample in samples:
         for cut in range(len(sample)):
             garbled = bytearray(sample[:cut])
@@ -204,6 +207,25 @@ def test_heartbeat_enroll_and_the_console_messages_round_trip() -> None:
     assert (enrolled.sensor, enrolled.site) == (3, "plant-a")
     assert sensor_link.read_error(sensor_link.error("revoked")) == "revoked"
     assert "without saying why" in sensor_link.read_error({"type": "error"})
+
+
+def test_a_renewal_is_a_request_out_and_a_certificate_back_both_checked_for_shape() -> None:
+    request = "-----BEGIN CERTIFICATE REQUEST-----\nx"
+    assert sensor_link.read_renew(sensor_link.renew(request)) == request
+    pem = "-----BEGIN CERTIFICATE-----\nx"
+    assert sensor_link.read_renewed(sensor_link.renewed(pem)) == pem
+    for bad in [None, 7, ["x"], "a request", "-----BEGIN CERTIFICATE-----\nx", "-" * (sensor_link.MAX_CSR + 1)]:
+        with pytest.raises(LinkError):
+            sensor_link.read_renew({"type": "renew", "csr": bad})
+    for bad in [None, {}, "a certificate", request, "-----BEGIN CERTIFICATE-----" + "x" * sensor_link.MAX_PEM]:
+        with pytest.raises(LinkError):
+            sensor_link.read_renewed({"type": "renewed", "certificate": bad})
+    # Only a console that says so is asked; anything but a plain true is no.
+    plain = sensor_link.welcome(1, "sensor-a", "plant-a", 0, None)
+    assert "renews" not in plain and sensor_link.read_welcome(plain).renews is False
+    assert sensor_link.read_welcome(sensor_link.welcome(1, "sensor-a", "plant-a", 0, None, renews=True)).renews
+    for odd in ["yes", 1, [True], {"x": 1}]:
+        assert sensor_link.read_welcome({**plain, "renews": odd}).renews is False
 
 
 def test_the_welcome_carries_the_site_baseline_and_inventory() -> None:

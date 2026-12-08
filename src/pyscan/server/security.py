@@ -27,6 +27,8 @@ turn those requests away.
    - Every `/api` request needs that key, or the per-launch token, in
      `Authorization: Bearer`. A cookie alone is not enough there, because a
      cookie is sent on a page's behalf and a header is not.
+   - Another program uses a service token, in the same header: it reaches
+     the API and the event stream only, never the page.
    - A WebSocket offers the key as a subprotocol (`bearer.<key>`), since
      browsers cannot set headers on one.
 
@@ -45,6 +47,7 @@ from typing import Any
 from pyscan.server.accounts import (
     LAUNCH_ADMIN,
     LOCAL_OPERATOR,
+    TOKEN_PREFIX,
     Accounts,
     Permission,
     Principal,
@@ -116,10 +119,13 @@ class Authenticator:
         """A session for whoever opened the launch link; the window's never times out."""
         return self.sessions.open(self.launch, remote, lasting=self.accounts is None)
 
-    def by_key(self, candidate: str | None) -> tuple[Principal, Session | None] | None:
-        """Who a bearer credential is: the per-launch token, or a session's key."""
+    def by_key(self, candidate: str | None, remote: str = "local") -> tuple[Principal, Session | None] | None:
+        """Who a bearer credential is: the per-launch token, a session's key, or a service token."""
         if self.token_ok(candidate):
             return self.launch, None
+        if candidate and self.accounts is not None and candidate.startswith(TOKEN_PREFIX):
+            principal = self.accounts.token_principal(candidate, remote)
+            return (principal, None) if principal is not None else None
         session = self._current(self.sessions.by_key(candidate))
         return (session.principal, session) if session is not None else None
 
@@ -204,18 +210,22 @@ class Guard:
             return 403, "Requests from other sites are refused."
         path: str = scope.get("path", "")
         if scope["type"] == "websocket":
-            found = self.auth.by_key(_offered_token(headers))
+            offered = _offered_token(headers)
+            found = self.auth.by_key(offered, remote_of(scope))
             if found is None:
                 return 403, "The session key is missing or wrong."
             if not found[0].can(Permission.VIEW):
                 return 403, "This session cannot watch the console yet."
             state["principal"], state["session"] = found
+            if found[0].source == "token":
+                state["token"] = offered  # checked again while the stream is open, so revoking ends it
             return None
         if path == AUTH_PATH:
             return None  # the route checks the token it carries
         accounts = self.auth.accounts is not None
         if path.startswith("/api/"):
-            found = self.auth.by_key(_bearer(headers))
+            bearer = _bearer(headers)
+            found = self.auth.by_key(bearer, remote_of(scope))
             if found is not None:
                 state["principal"], state["session"] = found
                 return None
@@ -224,6 +234,8 @@ class Guard:
             if accounts and path == SESSION_PATH and scope.get("method") == "POST":
                 # Signing in needs this console's own Origin, so no other site can sign a browser in.
                 return None if origin is not None else (403, "Sign in from the console's own page.")
+            if accounts and bearer and bearer.startswith(TOKEN_PREFIX):
+                return 401, "This service token is not valid here: it was revoked, it expired, or it was never issued."
             if accounts:
                 return 401, "You are signed out: sign in again."
             return 401, "The token is missing or wrong. Open the console from the link pyscan printed."
@@ -231,8 +243,8 @@ class Guard:
         if session is not None:
             state["principal"], state["session"] = session.principal, session
             return None
-        found = self.auth.by_key(_bearer(headers))
-        if found is not None:
+        found = self.auth.by_key(_bearer(headers), remote_of(scope))
+        if found is not None and found[0].source != "token":  # a token is for the API, not the page
             state["principal"], state["session"] = found
             return None
         if accounts and path in PUBLIC_PAGES:

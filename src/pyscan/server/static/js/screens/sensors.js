@@ -11,6 +11,25 @@
 import { del, get, on, post } from "../api.js";
 import { ago, confirm, count, dateTime, empty, field, h, plural, problem, replace, toast } from "../dom.js";
 
+const DAY = 86400;
+const RENEW_DAYS = 60; // a sensor asks for a new certificate this close to its end
+
+// A note about a sensor's certificate, only when there is something to know.
+function certificateNote(s) {
+  if (s.state === "revoked") return null;
+  if (s.renewal) {
+    return h("div", { class: "muted" }, `Certificate renewed ${dateTime(s.renewal.at)} UTC. The new one, valid until ${dateTime(s.renewal.expires)} UTC, takes over at the sensor's next link.`);
+  }
+  if (!s.cert_expires) return null;
+  const left = s.cert_expires - Date.now() / 1000;
+  if (left > RENEW_DAYS * DAY) return null;
+  if (left <= 0) return h("div", { class: "error-text" }, `Its certificate ended ${dateTime(s.cert_expires)} UTC: the sensor cannot connect until it is enrolled again.`);
+  if (left <= 30 * DAY) {
+    return h("div", { class: "error-text" }, `Its certificate ends ${dateTime(s.cert_expires)} UTC and has not been renewed. A sensor renews it on its own when it reports: check that it runs and reaches the console, or enroll it again.`);
+  }
+  return h("div", { class: "muted" }, `Its certificate ends ${dateTime(s.cert_expires)} UTC; the sensor asks for a new one when it next reports.`);
+}
+
 // A redraw replaces the rows: the button that had the focus gets it back, by its key.
 function keepingFocus(container, draw) {
   const key = container.contains(document.activeElement) ? document.activeElement.dataset.focus : undefined;
@@ -200,6 +219,7 @@ export default {
           s.dropped ? h("div", { class: "error-text" }, `Its spool filled up while the link was down: ${plural(s.dropped, "older item")} dropped.`) : null,
           s.rejected ? h("div", { class: "error-text" }, `${plural(s.rejected, "item")} it sent failed the console's checks and were not kept.`) : null,
           live && s.source ? h("div", { class: "muted" }, `Watching ${s.source}${s.remote ? `, from ${s.remote}` : ""}${s.software ? `, pyscan ${s.software}` : ""}`) : null,
+          certificateNote(s),
         ].filter(Boolean);
         replace(notesCell, notes);
         row.nodes[1].hidden = !notes.length;
@@ -267,8 +287,9 @@ export default {
       replace(listener,
         h("dl", { class: "facts" },
           h("dt", {}, "Sensors connect to"), h("dd", { class: "mono" }, d.listening),
-          h("dt", {}, "Console certificate"), h("dd", {}, h("span", { class: "mono" }, d.fingerprint), h("div", { class: "hint" }, "SHA-256 fingerprint. Every token carries it, and a sensor enrolls only with the console that has it."))),
-        h("p", { class: "hint spaced" }, "Each sensor makes its own key, which never leaves it; the console signs a certificate for it. A revoked sensor is refused at once and for good."),
+          h("dt", {}, "Console certificate"), h("dd", {}, h("span", { class: "mono" }, d.fingerprint), h("div", { class: "hint" }, "SHA-256 fingerprint. Every token carries it, and a sensor enrolls only with the console that has it.")),
+          h("dt", {}, "Valid until"), h("dd", {}, `${dateTime(d.console_expires)} UTC`, h("div", { class: "hint" }, `Renewed on its own from ${RENEW_DAYS} days before. Sensors trust the console's CA, valid until ${dateTime(d.ca_expires)} UTC, so they notice nothing.`))),
+        h("p", { class: "hint spaced" }, "Each sensor makes its own key, which never leaves it; the console signs a certificate for it, and a new one from 60 days before it ends, over the sensor's own link. A revoked sensor is refused at once and for good."),
         h("p", { class: "hint spaced" }, "While the link is down a sensor keeps everything in a spool on its disk, and sends it when the link is back. Nothing is lost unless the spool fills."));
     }
 
