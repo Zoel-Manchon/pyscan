@@ -367,7 +367,8 @@ def test_a_restart_keeps_everyone_signed_in(tmp_path: Path, engine: Engine, admi
             client.cookies.set(f"pyscan_session_{PORT}", cookie)
             assert page_key(client) == key  # a page that reloads gets the same key
             assert client.get("/api/v1/session", headers=as_key(key)).json()["name"] == "ana"
-            assert client.delete("/api/v1/session", headers=as_key(key)).status_code == 204
+            signed_out = client.delete("/api/v1/session", headers=as_key(key))
+            assert signed_out.status_code == 204
             assert client.get("/api/v1/status", headers=as_key(key)).status_code == 401
     finally:
         again.close()
@@ -402,7 +403,8 @@ def test_a_service_token_reads_the_api_with_its_role_and_nothing_else(engine: En
         with client.websocket_connect(EVENTS, subprotocols=[SUBPROTOCOL, f"bearer.{secret}"],
                                       headers=origin()) as socket:
             assert socket.receive_json()["kind"] == "hello"
-            assert admin.delete(f"/api/v1/tokens/{token['id']}").json()["state"] == "revoked"
+            revoked = admin.delete(f"/api/v1/tokens/{token['id']}")
+            assert revoked.json()["state"] == "revoked"
             with pytest.raises(WebSocketDisconnect):  # revoking ends its stream too
                 for _ in range(200):
                     socket.receive_json()
