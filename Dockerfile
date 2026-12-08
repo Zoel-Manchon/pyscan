@@ -6,8 +6,9 @@ WORKDIR /app
 # backend reads it while generating metadata.
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
-# The TUI extra is included so `sniff --tui` and `monitor --tui` work out of the box.
-RUN pip install --no-cache-dir ".[tui]"
+# The TUI extra is included so `sniff --tui` and `monitor --tui` work out of the box,
+# and the sensor extra so the image can run `pyscan sensor` beside a SPAN port.
+RUN pip install --no-cache-dir ".[tui,sensor]"
 
 # pyscan is a CLI: the image IS the command.
 ENTRYPOINT ["pyscan"]

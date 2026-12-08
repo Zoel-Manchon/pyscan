@@ -131,6 +131,10 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
   incident report is written from the run. It also ships as `pyscan.exe`.
 - **`pyscan server`** — the same console served to browsers, the start of a
   central console.
+- **`pyscan sensor`** — pyscan without a screen beside a SPAN port at another
+  site, reporting alarms, inventory and learned baselines to one console over
+  mutual TLS. It only listens, and keeps what it finds on disk while the link
+  is down.
 - **Safe by construction** — loopback, a token for each launch, a `Host` check
   and no CORS. Nothing transmits without the operator's confirmation, and
   every transmission is audited. [The console](#the-console) explains how.
@@ -353,14 +357,18 @@ pyscan desktop --browser        # the same console in your default browser
 | OT monitor | The command centre: replay a capture or watch an interface against the learned baseline, a declared one, or both. Alarms from the rules, the baseline and the inventory are acknowledged, closed and annotated, filtered by kind, and an evidence timeline records each step. A deviation someone planned is accepted into the baseline from its alarm |
 | Inventory | Every device on the OT network, merged from its own traffic (passive) and from scans and sweeps (active), each fact marked with where it came from. A faceplate per device: its role and the evidence, identity and firmware, MAC and maker, whom it talks to, and its changes |
 | Baseline | The learned communication matrix as a grid of talkers and devices, with each class of operation and the open deviations marked on it. Learn a new version from a capture or from the wire for a set number of minutes, see the suggested roles and every version, and review the deviations |
+| Sensors | The sensors at other sites: whether each is reporting, what it watches, its alarms and what waits in its spool. Add one with a one-time token, ask one to learn its site's baseline, revoke one |
 | Captures | Open pcap and pcapng files, read them a page at a time with a filter, a packet's fields and its hex, and record live traffic |
 | Scan | One host: technique, ports, pacing, retries and banners, with live progress |
 | Sweep | A network of up to a /16, with discovery. What it finds joins the inventory |
 | SIEM | Forwarding destinations, each with its counters, plus a test event that shows the exact line sent |
-| Lab | Two practice captures of one plant, in six steps: learn the baseline from the normal shift, replay the attack against it, acknowledge or accept, write the report, test the SIEM |
 | Reports | Markdown incident reports written from a monitor run, which you can copy, save or download |
+| Lab | Two practice captures of one plant, in six steps: learn the baseline from the normal shift, replay the attack against it, acknowledge or accept, write the report, test the SIEM |
 
-`Alt+1` to `Alt+9`, and `Alt+0` for the tenth, move between them.
+`Alt+1` to `Alt+9`, and `Alt+0` for Reports, move between the first ten; the
+Lab is one click on the bar. Once sensors report from more than one site,
+Inventory and Baseline show a site picker, and the monitor filters and tags its
+alarms by site.
 
 The CLI and the two TUIs stay as they are. The console is a third front end on
 the same core, not a replacement.
@@ -423,6 +431,119 @@ HTTP and WebSocket request is checked (`server/security.py`):
 - **Device text is inert.** Anything that came off the network is rendered with
   `textContent`, never as HTML. The page's Content Security Policy allows no
   inline script or style, and a test fails if a module uses an HTML sink.
+
+### Sensors at other sites
+
+One console can watch several plants. A **sensor** is pyscan without a
+screen, on a small machine beside a SPAN or TAP port at another site. It runs
+the same monitor, inventory and baseline watcher as the console, and reports
+what it finds to the console over mutual TLS. Each site keeps its own
+inventory and its own learned baseline; alarms from every site share one list,
+each tagged with its site.
+
+```bash
+# On the console: take sensors on port 8765 (sensors connect there; browsers keep their own port)
+pyscan server --host 10.10.50.20 --allow-host pyscan.plant.example --sensors 8765
+
+# In the console, Sensors > Add a sensor: a name and a site, then confirm.
+# It shows a one-time token, valid for an hour. On the sensor's machine:
+pip install -e ".[sensor]"                      # plus [live] on Windows and macOS
+pyscan sensor enroll pyscan1.eyJob3N0Ijo...     # once: makes its key, gets its certificate
+pyscan sensor run --iface eth1                  # watch the SPAN port; Ctrl+C or SIGTERM stops it
+pyscan sensor status                            # who it is, where it reports, what waits to be sent
+```
+
+From the console, a sensor can be asked to **learn** its site's baseline from
+its own wire for a set time; the result is the site's next version, and every
+sensor of that site then watches against it. A deviation accepted from a
+sensor's alarm goes into its site's baseline the same way. `--console
+HOST[:PORT]` on `enroll` or `run` reaches the console somewhere other than the
+address in the token, through NAT for example; `--sensor-address` on the
+console names the address tokens carry. `pyscan sensor run --replay
+capture.pcap` replays a capture instead of watching, which is how the lab
+story runs with a sensor on one computer.
+
+**In a container**, on the Linux machine beside the SPAN port. The capture
+needs the host's interfaces and `NET_RAW`; the volume keeps the sensor's key,
+certificate and spool across restarts:
+
+```bash
+docker run --rm -v pyscan-sensor:/sensor pyscan sensor enroll --dir /sensor pyscan1.eyJob3N0Ijo...
+docker run -d --name pyscan-sensor --restart unless-stopped --network host --cap-add NET_RAW \
+    -v pyscan-sensor:/sensor pyscan sensor run --dir /sensor --iface eth1
+```
+
+**As a service**, with systemd. The sensor needs `CAP_NET_RAW` to capture and
+nothing else; it stops cleanly on `SIGTERM`, closing its link and its spool:
+
+```ini
+# /etc/systemd/system/pyscan-sensor.service
+[Unit]
+Description=pyscan sensor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pyscan
+ExecStart=/opt/pyscan/bin/pyscan sensor run --dir /var/lib/pyscan-sensor --iface eth1
+Restart=always
+RestartSec=5
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/pyscan-sensor
+
+[Install]
+WantedBy=multi-user.target
+```
+
+### How the sensor link is protected
+
+A sensor's link is a way into the console from another network, so it is
+built on the assumption that someone else can reach the port
+(`adapters/sensor/`, `server/sensors.py`, `domain/sensor_link.py`):
+
+- **Mutual TLS, on the console's own authority.** The console makes its own
+  certificate authority (EC P-256) the first time it takes sensors, and signs
+  every certificate the link uses. TLS 1.2 is the floor. The console's
+  certificate can only serve, and a sensor's can only be a client, so neither
+  can pose as the other.
+- **A sensor's key never leaves it.** Enrolling makes the key on the sensor
+  and sends the console a signing request. The certificate it gets back lasts
+  825 days.
+- **Enrollment is a one-time token, issued on purpose.** Issuing one needs the
+  configure permission and a confirmation in the console (`428` until then),
+  and the audit log records it. The token works once, within an hour. The
+  console keeps only a hash of its secret.
+- **The sensor checks the console before it trusts it.** The token carries the
+  SHA-256 fingerprint of the console's certificate. The sensor refuses any
+  console that does not present exactly that certificate, then checks that its
+  issued certificate is for its own key and from the authority it was given.
+- **Revocation is immediate.** Revoking a sensor needs a confirmation and is
+  audited. Its open link is closed, and its certificate is refused from then
+  on: the console checks every connection against the sensors it still
+  trusts, by certificate fingerprint.
+- **Everything a sensor sends is checked.** Frames have a length prefix, with a
+  64 KiB limit before a peer is authenticated and 32 MiB after. Every field of
+  every message is validated against the protocol's own limits; an item that
+  fails is counted and dropped, never stored. Device text from a sensor goes
+  through the same `safe_text` as any other, and the page renders it as text.
+- **Strangers get little.** A connection without a certificate may only
+  enroll. At most 16 such connections are served at once, each must speak
+  within 10 seconds, and a sensor that goes quiet for 75 seconds is dropped.
+- **Nothing is lost while the link is down.** A sensor writes what it finds to
+  a spool on its disk (SQLite, at most 200,000 items, the oldest dropped and
+  counted) and sends it in order once the link is back, each batch
+  acknowledged. Delivery is at least once; the console skips what it already
+  has.
+- **A sensor only listens.** It never transmits on the network it watches.
+  The only connection it makes is its own, out to the console.
+
+Not done yet: certificate renewal (a sensor is enrolled again before its
+825 days are up), and accounts and roles, which come with the next milestone.
 
 ### Live capture and Npcap
 
@@ -830,22 +951,26 @@ src/pyscan/
 │   ├── learned_baseline.py        ★ the communication matrix, the watcher, the suggested roles
 │   ├── oui.py                     curated MAC prefixes of ICS vendors (no download)
 │   ├── attack_ics.py              ATT&CK for ICS: techniques, tactics, deviation mapping
+│   ├── sensor_link.py             ★ the sensor protocol: frames, messages, every field checked
 │   └── ot_traffic.py              ★ a synthetic plant, a normal shift and an attack, byte for byte
 ├── application/                orchestration, still no I/O of its own
 │   ├── scan_service.py            single host: concurrency, pacing, retries
 │   ├── sweep_service.py           discovery + per-host scan + inventory
 │   ├── monitor_service.py         ★ frames -> decode -> rules, inventory, baseline -> alerts
 │   ├── learn_service.py           frames -> a learned matrix and the devices seen
+│   ├── sensor_service.py          a sensor's capture loop: monitor, inventory, learning on order
 │   └── rate_limiter.py            the async gate around the pure pacer
 ├── adapters/                   every byte of I/O lives here
 │   ├── strategies/                tcp_connect · syn · udp · modbus · iec104 · s7comm · enip
 │   ├── discovery/                 tcp_ping
 │   ├── capture/                   pcap_reader (pcap + pcapng) · pcap_writer · live_capture
-│   │                              fast_capture (the Rust core's adapter)
+│   │                              fast_capture (the Rust core's adapter) · pacing
+│   ├── sensor/                    pki (the console's CA, mTLS contexts) · spool · wire
+│   │                              identity (a sensor's folder) · uplink (enroll, report, reconnect)
 │   └── output/                    theme (the shared look) · table · json · csv · network_*
 │                                  packet_table · alert_console · baseline_table
 │                                  incident_report · siem · sniff_tui · monitor_tui
-├── cli/                        main (Typer) · banner
+├── cli/                        main (Typer) · sensor (enroll, run, status) · banner
 └── server/                     the console: a second front end over the same core
     ├── config.py                  one instance: mode, data folder, the names it answers to
     ├── security.py                ★ Host, Origin and token, checked on every request
@@ -853,13 +978,16 @@ src/pyscan/
     ├── engine.py                  the use cases: runs, alarms, learning, consent plans, the audit
     ├── jobs.py · events.py        long work on threads; live updates for each client
     ├── store.py                   SQLite, versioned schema: runs, alarms, timeline, assets and
-    │                              their changes, baseline versions, reports, audit
+    │                              their changes, baseline versions, reports, audit, sensors
+    │                              and their enrollments; every row carries its site
     ├── captures.py                the captures on file, paged without loading them
     ├── siem_hub.py                SIEM destinations, open for the console's lifetime
+    ├── sensors.py                 ★ the sensor listener: enrollment, sessions, revocation, sites
+    ├── views.py                   how rows leave the console: device text made inert
     ├── system.py                  what this computer can capture with, Npcap included
     ├── runner.py · desktop.py     uvicorn on a bound socket; the pywebview window
     └── static/                    index.html · console.css · app.js · js/ (api, dom, transmit,
-                                   deviations, markdown) · js/screens/ (one module per screen)
+                                   deviations, sites, markdown) · js/screens/ (one module per screen)
 
 packaging/                      pyscan.spec and the entry point frozen into pyscan.exe
 rust/pyscan_capture/            optional capture core, its own wheel: libpcap on a Rust thread
