@@ -6,6 +6,7 @@
 
 import { get, on, query } from "../api.js";
 import { clock, count, dateTime, empty, h, plural, problem, replace, segmented, table } from "../dom.js";
+import { eventSite, sitePicker } from "../sites.js";
 
 const ROLES = [["", "Every role"], ["PLC", "PLCs"], ["HMI", "HMIs"], ["Engineering workstation", "Engineering"], ["Unknown", "Unknown"]];
 const CHANGE_WORD = {
@@ -47,11 +48,16 @@ export default {
   mount(root, { params, navigate }) {
     const view = { assets: [], changes: [], role: "", selected: params.get("address") ?? null };
     const offs = [];
+    // Each site has its own inventory: another site's devices are another plant's.
+    const picker = sitePicker(() => {
+      view.selected = null;
+      load();
+    });
 
     const figures = h("div", { class: "figures" });
     root.append(h("div", { class: "display-head" },
       h("div", {},
-        h("h1", {}, "Inventory"),
+        h("div", { class: "title-row" }, h("h1", {}, "Inventory"), picker.node),
         h("p", {}, "Every device on the OT network: what its own traffic says about it, and what a scan found. Each fact says where it came from.")),
       figures));
 
@@ -102,8 +108,11 @@ export default {
         ? plural(view.assets.length, "asset")
         : `${count(rows.length)} of ${plural(view.assets.length, "asset")}`;
       if (!view.assets.length) {
-        replace(assets, empty("Nothing in the inventory yet",
-          "Replay a capture, watch an interface or learn a baseline: every device that sends OT traffic is listed. A sweep adds what it finds."));
+        replace(assets, picker.current && !picker.current.local
+          ? empty(`Nothing reported from site ${picker.current.name} yet`,
+            "Its sensors list every device that sends OT traffic on the wire they watch.")
+          : empty("Nothing in the inventory yet",
+            "Replay a capture, watch an interface or learn a baseline: every device that sends OT traffic is listed. A sweep adds what it finds."));
         return;
       }
       if (!rows.length) {
@@ -163,9 +172,13 @@ export default {
         h("section", { class: "plate", "aria-labelledby": "inventory-asset" },
           h("div", { class: "plate-head" }, h("h3", { id: "inventory-asset" }, asset.address),
             h("span", { class: "muted" }, asset.role ?? "Role unknown")),
-          // A scan transmits: it opens in Scan, which shows its plan and asks first.
-          h("div", { class: "row" },
-            h("button", { type: "button", class: "quiet", onclick: () => navigate("scan", { target: asset.address }) }, "Scan this address")),
+          // A scan transmits: it opens in Scan, which shows its plan and asks first. It would
+          // leave from this console, so it is offered only for this console's own site:
+          // a sensor never sends, and another site's network is not this one.
+          picker.current?.local === false
+            ? h("p", { class: "hint" }, `Seen by a sensor at site ${picker.current.name}. Sensors only listen, and a scan from here would not reach that network.`)
+            : h("div", { class: "row" },
+              h("button", { type: "button", class: "quiet", onclick: () => navigate("scan", { target: asset.address }) }, "Scan this address")),
           h("dl", { class: "facts" },
             fact("Role", asset.role ? [asset.role, h("div", { class: "hint" }, asset.role_evidence)] : null, sources.role),
             fact("Device", [identity.vendor, identity.product].filter(Boolean).join(" "), sources.identity),
@@ -218,7 +231,8 @@ export default {
 
     async function load() {
       try {
-        const [rows, log] = await Promise.all([get("/assets"), get(`/assets/changes${query({ limit: 500 })}`)]);
+        const site = (await picker.refresh())?.name;
+        const [rows, log] = await Promise.all([get(`/assets${query({ site })}`), get(`/assets/changes${query({ site, limit: 500 })}`)]);
         view.assets = rows;
         view.changes = log;
       } catch (error) {
@@ -242,7 +256,14 @@ export default {
     };
 
     find.addEventListener("input", drawAssets);
-    offs.push(on("assets", later), on("resync", later), () => clearTimeout(pending));
+    offs.push(
+      on("assets", (event) => {
+        if (eventSite(event, picker.sites) === picker.current?.name) later();
+      }),
+      on("sensors", () => picker.refresh().catch(() => {})), // a first sensor brings a new site
+      on("resync", later),
+      () => clearTimeout(pending),
+    );
     load();
     return () => offs.forEach((off) => off());
   },

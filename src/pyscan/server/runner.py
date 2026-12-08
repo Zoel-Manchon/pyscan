@@ -57,9 +57,13 @@ def make_config(
     bind_host: str = LOOPBACK,
     extra_hosts: tuple[str, ...] = (),
     tls: bool = False,
+    sensors: tuple[str, int] | None = None,
+    sensor_address: str | None = None,
 ) -> ServerConfig:
     port = int(sock.getsockname()[1])
-    return ServerConfig(data_dir=data_dir, port=port, mode=mode, bind=bind_host, extra_hosts=extra_hosts, tls=tls)
+    return ServerConfig(data_dir=data_dir, port=port, mode=mode, bind=bind_host, extra_hosts=extra_hosts, tls=tls,
+                        sensor_bind=sensors[0] if sensors else None, sensor_port=sensors[1] if sensors else None,
+                        sensor_address=sensor_address)
 
 
 def uvicorn_server(console: Console, *, certfile: Path | None = None, keyfile: Path | None = None) -> uvicorn.Server:

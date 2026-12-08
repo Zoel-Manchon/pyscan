@@ -8,6 +8,7 @@ import {
   severityBadge, severityText, toast,
 } from "../dom.js";
 import { acceptDeviation, acceptedText, kindTag, route } from "../deviations.js";
+import { siteLabel } from "../sites.js";
 
 const PAGE = 100;
 const MAX_SHOWN = 600; // alarms kept on screen; older ones are a "Show older" away
@@ -29,6 +30,8 @@ export default {
       filter: params.get("state") ?? "open",
       severity: params.get("severity") ?? "",
       category: params.get("category") ?? "",
+      site: params.get("site") ?? "", // "" is every site
+      sites: [],
       runId: params.get("run") ? Number(params.get("run")) : null,
       run: null,
       oldest: null,
@@ -89,11 +92,14 @@ export default {
     const ackAll = h("button", { type: "button", class: "small" });
     // The button says what it will touch: every new alarm, or the new ones of the priority shown.
     const drawAckAll = () => {
-      ackAll.textContent = view.severity ? `Acknowledge new ${WORD[view.severity].toLowerCase()}` : "Acknowledge all new";
+      const which = view.severity ? `new ${WORD[view.severity].toLowerCase()}` : "all new";
+      ackAll.textContent = `Acknowledge ${which}${view.site ? ` at ${view.site}` : ""}`;
     };
     drawAckAll();
     const priority = select([["", "Every priority"], ...PRIORITIES.map((p) => [p, WORD[p]])], view.severity, { "aria-label": "Priority" });
     const kind = select(KINDS, view.category, { "aria-label": "Kind of alarm" });
+    // Shown once sensors report from more than one site.
+    const siteFilter = h("select", { "aria-label": "Site", hidden: true });
     const stateSwitch = segmented(STATES, view.filter, (key) => {
       view.filter = key;
       reload();
@@ -107,7 +113,7 @@ export default {
     root.append(h("div", { class: "grid-main-side spaced" },
       h("section", { class: "plate", "aria-labelledby": "monitor-alarms" },
         h("div", { class: "plate-head" }, h("h3", { id: "monitor-alarms" }, "Alarms"), tally),
-        h("div", { class: "list-tools" }, stateSwitch, priority, kind, h("span", { class: "spacer" }), ackAll),
+        h("div", { class: "list-tools" }, stateSwitch, priority, kind, siteFilter, h("span", { class: "spacer" }), ackAll),
         list, more),
       h("div", { class: "stack" },
         h("section", { class: "plate", "aria-labelledby": "monitor-hostile" },
@@ -122,7 +128,7 @@ export default {
     const matches = (alert) => {
       const states = statesFor(view.filter);
       return (!states.length || states.includes(alert.state)) && (!view.severity || alert.severity === view.severity)
-        && (!view.category || alert.category === view.category);
+        && (!view.category || alert.category === view.category) && (!view.site || alert.site === view.site);
     };
 
     function alarmItem(alert) {
@@ -203,7 +209,7 @@ export default {
         h("div", { class: "alarm-body" },
           h("div", {},
             h("span", { class: "alarm-route" }, route(alert)),
-            h("span", { class: "proto-ot" }, alert.protocol), kindTag(alert)),
+            h("span", { class: "proto-ot" }, alert.protocol), kindTag(alert), siteTag(alert)),
           h("div", { class: "alarm-summary", id: about }, alert.summary),
           alert.technique ? h("div", { class: "alarm-more" }, "ATT&CK ", h("b", {}, alert.technique)) : null,
           h("div", { class: "alarm-more" }, "Action ", h("b", {}, alert.action))),
@@ -211,6 +217,29 @@ export default {
         notes,
       );
       return item;
+    }
+
+    // Which plant an alarm comes from, once there is more than one: this console's own need no tag.
+    function siteTag(alert) {
+      const local = view.sites.find((s) => s.local)?.name;
+      if (view.sites.length < 2 || !alert.site || alert.site === local) return null;
+      return h("span", { class: "tag site", title: `Raised by sensor ${alert.sensor ?? "?"} at site ${alert.site}` }, alert.site);
+    }
+
+    async function loadSites() {
+      let sites;
+      try {
+        sites = await get("/sites");
+      } catch (error) {
+        problem(error);
+        return;
+      }
+      view.sites = sites;
+      const known = sites.some((s) => s.name === view.site);
+      replace(siteFilter, h("option", { value: "", selected: !view.site }, "Every site"),
+        sites.map((s) => h("option", { value: s.name, selected: s.name === view.site }, siteLabel(s))),
+        view.site && !known ? h("option", { value: view.site, selected: true }, view.site) : null);
+      siteFilter.hidden = sites.length < 2 && !view.site;
     }
 
     function drawTally() {
@@ -226,7 +255,7 @@ export default {
     }
 
     async function loadPage(before) {
-      const rows = await get(`/alerts${query({ state: statesFor(view.filter), severity: view.severity || undefined, category: view.category || undefined, before, limit: PAGE })}`);
+      const rows = await get(`/alerts${query({ state: statesFor(view.filter), severity: view.severity || undefined, category: view.category || undefined, site: view.site || undefined, before, limit: PAGE })}`);
       if (!before) {
         // Alarms that arrived live while this page was on its way are newer
         // than it: they stay, on top. Dropping them here would leave them
@@ -308,10 +337,15 @@ export default {
       view.category = kind.value;
       reload();
     });
+    siteFilter.addEventListener("change", () => {
+      view.site = siteFilter.value;
+      drawAckAll();
+      reload();
+    });
     ackAll.addEventListener("click", async () => {
       const label = view.severity ? `every new ${WORD[view.severity].toLowerCase()} alarm` : "every new alarm";
       try {
-        const { moved } = await post("/alerts/acknowledge-all", { severity: view.severity || null });
+        const { moved } = await post("/alerts/acknowledge-all", { severity: view.severity || null, site: view.site || null });
         toast(moved.length ? `Acknowledged ${plural(moved.length, "alarm")}.` : `There was no ${label.replace("every ", "")} to acknowledge.`);
         applyState(moved, "acknowledged");
       } catch (error) {
@@ -503,6 +537,7 @@ export default {
         }
       }),
       on("capture", loadChoices),
+      on("sensors", loadSites), // a first sensor brings a new site
       on("baseline", () => get("/baselines").then(drawLearned).catch(problem)),
       on("resync", () => {
         reload();
@@ -512,7 +547,7 @@ export default {
 
     loadChoices();
     loadRun();
-    reload();
+    loadSites().then(reload);
     return () => offs.forEach((off) => off());
   },
 };

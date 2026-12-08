@@ -9,6 +9,7 @@ import {
   SHAPE, WORD, clock, count, dateTime, empty, field, h, plural, problem, replace, segmented, severityBadge, table, toast,
 } from "../dom.js";
 import { OPS, STRONG_OPS, acceptDeviation, acceptedText, opWord, route } from "../deviations.js";
+import { eventSite, sitePicker } from "../sites.js";
 
 const MAX_GRID = 28; // addresses on either axis; past this the list reads better than a grid
 const RANK = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, INFO: 3 };
@@ -45,11 +46,21 @@ export default {
       followNewest: true, // false while the operator looks at an older version
     };
     const offs = [];
+    // Each site learns its own baseline: one plant's normal is not another's.
+    const picker = sitePicker(() => {
+      view.matrix = null;
+      view.followNewest = true;
+      replace(progress);
+      drawLearnSource();
+      loadLearned().then(loadDeviations);
+    });
+    const remote = () => picker.current?.local === false;
+    const siteParam = () => picker.current?.name;
 
     const headState = h("div", { class: "display-actions", "aria-live": "polite" });
     root.append(h("div", { class: "display-head" },
       h("div", {},
-        h("h1", {}, "Learned baseline"),
+        h("div", { class: "title-row" }, h("h1", {}, "Learned baseline"), picker.node),
         h("p", {}, "Who talks to whom on the OT network, learned from normal operation. The monitor raises an alarm on whatever departs from it.")),
       headState));
 
@@ -76,9 +87,23 @@ export default {
     const wireFields = h("div", { class: "row", hidden: true }, field("Interface", iface), field("Minutes", minutes));
     const source = segmented([["capture", "From a capture"], ["wire", "From the wire"]], view.source, (key) => {
       view.source = key;
-      captureFields.hidden = key !== "capture";
-      wireFields.hidden = key !== "wire";
+      drawLearnSource();
     }, "Learn from");
+    // Another site learns on its own sensors: this console's captures and interfaces are not on its network.
+    const sensorSelect = h("select", { id: "learn-sensor" });
+    const sensorMinutes = h("input", { id: "learn-sensor-minutes", type: "number", min: "1", max: "10080", value: "60", class: "count-input" });
+    const sensorFields = h("div", { class: "stack", hidden: true },
+      h("p", { class: "hint" }, "This site learns on its own sensors, from the wire each one watches. The console keeps what it learns as the next version."),
+      h("div", { class: "row" }, h("div", { class: "spacer" }, field("Sensor", sensorSelect)), field("Minutes", sensorMinutes)));
+
+    function drawLearnSource() {
+      const away = remote();
+      source.hidden = away;
+      captureFields.hidden = away || view.source !== "capture";
+      wireFields.hidden = away || view.source !== "wire";
+      sensorFields.hidden = !away;
+      learn.textContent = away ? "Ask the sensor to learn" : "Learn a new version";
+    }
 
     const suggestionBox = h("div");
     const versionsBox = h("div");
@@ -98,7 +123,7 @@ export default {
         h("section", { class: "plate", "aria-labelledby": "baseline-learn" },
           h("div", { class: "plate-head" }, h("h3", { id: "baseline-learn" }, "Learn"), source),
           h("div", { class: "stack" },
-            captureFields, wireFields, field("Note", note),
+            captureFields, wireFields, sensorFields, field("Note", note),
             h("p", { class: "hint" }, "Learn from a stretch with no maintenance in it: everything it holds becomes normal. Learning only listens; it sends nothing."),
             h("div", { class: "row" }, learn), progress)),
         h("section", { class: "plate", "aria-labelledby": "baseline-roles" },
@@ -209,6 +234,11 @@ export default {
 
     function drawMatrix() {
       const matrix = view.matrix;
+      if (!matrix && remote()) {
+        replace(matrixBox, empty(`No baseline learned for site ${picker.current.name} yet`,
+          "Ask one of its sensors to learn from its wire, over a stretch of normal operation."));
+        return;
+      }
       if (!matrix) {
         replace(matrixBox, empty("No baseline learned yet",
           "Learn one from a capture of normal operation, or from a window of live traffic. The lab has a normal shift to learn from.",
@@ -317,7 +347,7 @@ export default {
     // -- loading --------------------------------------------------------------------
     async function show(version) {
       try {
-        view.matrix = await get(`/baselines/${version}`);
+        view.matrix = await get(`/baselines/${version}${query({ site: siteParam() })}`);
       } catch (error) {
         problem(error);
         return;
@@ -328,13 +358,16 @@ export default {
 
     async function loadLearned() {
       try {
-        view.learned = await get("/baselines");
+        await picker.refresh();
+        view.learned = await get(`/baselines${query({ site: siteParam() })}`);
       } catch (error) {
         problem(error);
         return;
       }
       view.learning = view.learned.learning[0] ?? null;
       learn.disabled = Boolean(view.learning);
+      drawLearnSource();
+      if (remote()) await loadSensors();
       drawHead();
       drawSuggestion();
       const current = view.learned.current;
@@ -349,7 +382,7 @@ export default {
 
     async function loadDeviations() {
       try {
-        view.deviations = await get(`/alerts${query({ category: "deviation", state: ["new", "acknowledged"], limit: 200 })}`);
+        view.deviations = await get(`/alerts${query({ category: "deviation", state: ["new", "acknowledged"], site: siteParam(), limit: 200 })}`);
       } catch (error) {
         problem(error);
       }
@@ -382,12 +415,62 @@ export default {
       }
     }
 
+    // The site's sensors that can learn now: those connected. One already learning says so.
+    async function loadSensors() {
+      let data;
+      try {
+        data = await get("/sensors");
+      } catch (error) {
+        problem(error);
+        return;
+      }
+      const mine = (data.sensors ?? []).filter((s) => s.site === picker.current?.name && s.state === "connected");
+      const kept = sensorSelect.value;
+      replace(sensorSelect, mine.length
+        ? mine.map((s) => h("option", { value: s.id, selected: String(s.id) === kept },
+          `${s.name}${s.learning !== null && s.learning !== undefined ? ", learning now" : ""}`))
+        : h("option", { value: "" }, "No sensor of this site is reporting"));
+      sensorSelect.disabled = !mine.length;
+      const busy = mine.find((s) => s.learning !== null && s.learning !== undefined);
+      if (busy && !progress.textContent) {
+        replace(progress, h("span", { class: "muted" }, `${busy.name} is learning: about ${plural(Math.max(1, Math.round(busy.learning / 60)), "minute")} left.`));
+      }
+    }
+
+    async function learnOnSensor() {
+      const value = Number(sensorMinutes.value);
+      if (!sensorSelect.value) {
+        toast("No sensor of this site is reporting: one has to be connected to learn.", "problem");
+        return;
+      }
+      if (!Number.isInteger(value) || value < 1 || value > 10080) {
+        toast("A sensor learns for between 1 minute and 7 days (10080 minutes).", "problem");
+        sensorMinutes.focus();
+        return;
+      }
+      const name = sensorSelect.selectedOptions[0]?.textContent ?? "The sensor";
+      learn.disabled = true;
+      try {
+        await post(`/sensors/${sensorSelect.value}/learn`, { seconds: value * 60, note: note.value.trim() });
+        view.followNewest = true;
+        replace(progress, h("span", { class: "muted" }, `Asked ${name} to learn for ${plural(value, "minute")}. The new version shows here once it reports it.`));
+      } catch (error) {
+        problem(error);
+      } finally {
+        learn.disabled = false;
+      }
+    }
+
     versionSelect.addEventListener("change", () => {
       view.followNewest = Number(versionSelect.value) === view.learned?.current?.version;
       show(Number(versionSelect.value));
     });
 
     learn.addEventListener("click", async () => {
+      if (remote()) {
+        learnOnSensor();
+        return;
+      }
       const body = { note: note.value.trim() };
       if (view.source === "capture") {
         if (!captureSelect.value) {
@@ -452,9 +535,20 @@ export default {
         learn.disabled = false;
         loadLearned();
       }),
-      on("baseline", loadLearned),
+      on("baseline", (event) => {
+        if (eventSite(event, picker.sites) === picker.current?.name) {
+          if (remote()) replace(progress);
+          loadLearned();
+        } else {
+          picker.refresh().catch(() => {});
+        }
+      }),
       on("alert", (alert) => {
-        if (alert.category === "deviation") later();
+        if (alert.category === "deviation" && eventSite(alert, picker.sites) === picker.current?.name) later();
+      }),
+      on("sensors", () => {
+        picker.refresh().catch(() => {});
+        if (remote()) loadSensors();
       }),
       on("alerts.state", later),
       () => clearTimeout(pending),

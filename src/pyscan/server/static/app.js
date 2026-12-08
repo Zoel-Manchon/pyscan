@@ -46,23 +46,25 @@ function show() {
   shell.cleanup = screen.mount(main, { params, navigate, shell, refreshBanner, refreshStatus }) ?? null;
 }
 
+// Alt+1 to Alt+9, then Alt+0 for the tenth display, as on a keyboard's number row; none past that.
 function displayKey(index) {
+  if (index > 9) return null;
   return index === 9 ? "0" : String(index + 1);
 }
 
 function buildNav() {
   const list = document.querySelector("#displays ul");
   SCREENS.forEach((screen, index) => {
+    const key = displayKey(index);
     list.append(
       h("li", {},
-        h("a", { href: `#/${screen.id}`, dataset: { id: screen.id }, title: `${screen.title} (Alt+${displayKey(index)})` },
+        h("a", { href: `#/${screen.id}`, dataset: { id: screen.id }, title: key ? `${screen.title} (Alt+${key})` : screen.title },
           screen.title,
-          h("span", { class: "key", "aria-hidden": "true" }, displayKey(index)))),
+          key ? h("span", { class: "key", "aria-hidden": "true" }, key) : null)),
     );
   });
   document.addEventListener("keydown", (event) => {
     if (!event.altKey || event.ctrlKey || event.metaKey) return;
-    // Alt+1 to Alt+9, then Alt+0 for the tenth display, as on a keyboard's number row.
     const index = event.key === "0" ? 9 : Number(event.key) - 1;
     if (Number.isInteger(index) && SCREENS[index]) {
       event.preventDefault();
@@ -170,6 +172,13 @@ function drawStatus() {
     const siem = status.siem;
     const siemText = siem.state === "Off" ? "SIEM: off" : `SIEM: ${siem.state.toLowerCase()}, ${count(siem.sent)} sent`;
     parts.push(h("span", { class: siem.state === "Failing" ? "attention" : "" }, siemText));
+    const sensors = status.sensors;
+    if (sensors && sensors.enrolled) {
+      // A sensor that is not reporting is a site this console has stopped seeing.
+      const quiet = sensors.enrolled - sensors.connected;
+      parts.push(h("span", { class: quiet ? "attention" : "" },
+        quiet ? `Sensors: ${count(quiet)} of ${count(sensors.enrolled)} not reporting` : `Sensors: ${count(sensors.enrolled)} reporting`));
+    }
     if (status.elevated) parts.push(h("span", { class: "attention" }, "Running as Administrator"));
   }
   parts.push(h("span", { class: link.connected ? "" : "attention" }, link.connected ? "Live updates" : "Reconnecting"));
@@ -218,6 +227,12 @@ function start() {
   on("run", (run) => {
     refreshStatus();
     if (run.status === "failed" && run.error) toast(`Run ${run.id} failed: ${run.error}`, "problem");
+  });
+  on("sensors", (summary) => {
+    if (shell.status) {
+      shell.status.sensors = summary;
+      drawStatus();
+    }
   });
   on("siem", (data) => {
     if (shell.status) {

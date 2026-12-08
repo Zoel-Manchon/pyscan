@@ -113,6 +113,46 @@ class Asset:
     def role(self) -> tuple[Role, str]:
         return infer_role(self.served, self.sent)
 
+    def sighting(self) -> Sighting:
+        """What the inventory reports about this asset, frozen: what a store keeps and a sensor sends."""
+        role, evidence = self.role
+        identity = None
+        if self.identity is not None:
+            found = self.identity
+            identity = {name: getattr(found, name) for name in _IDENTITY_FIELDS} | {"source": found.source}
+        return Sighting(
+            address=self.address,
+            first_seen=self.first_seen,
+            last_seen=self.last_seen,
+            protocols=frozenset(self.protocols),
+            peers=frozenset(self.peers),
+            role=role.value,
+            role_evidence=evidence,
+            mac=None if self.shared_mac else self.mac,
+            vendor=self.vendor,
+            identity=identity,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Sighting:
+    """One asset as the passive inventory last saw it, its role already inferred.
+
+    The identity is the device's own words, field by field, with the response
+    they came from under "source".
+    """
+
+    address: str
+    first_seen: float
+    last_seen: float
+    protocols: frozenset[str]
+    peers: frozenset[str]
+    role: str
+    role_evidence: str
+    mac: str | None = None
+    vendor: str | None = None
+    identity: dict[str, Any] | None = None
+
 
 def infer_role(served: Iterable[str], sent: Mapping[OpClass, int]) -> tuple[Role, str]:
     """A role and the sentence of evidence behind it."""

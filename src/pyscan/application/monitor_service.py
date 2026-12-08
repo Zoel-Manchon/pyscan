@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterable, Iterator
 
 from pyscan.domain.inventory import Inventory, as_alert
 from pyscan.domain.learned_baseline import Watcher
-from pyscan.domain.ot_detect import Alert, Detector, Severity, at_least
+from pyscan.domain.ot_detect import Alert, Baseline, Detector, Severity, at_least
 from pyscan.domain.packet import decode, link_addresses
 
 Frame = tuple[float, int, bytes]
@@ -50,6 +50,15 @@ class MonitorService:
     @property
     def detector(self) -> Detector:
         return self._detector
+
+    def use_baseline(self, baseline: Baseline, watcher: Watcher | None) -> None:
+        """Watch against another baseline from the next frame on; the counters carry over.
+
+        Call it between frames, from the thread iterating `run` (a sensor does,
+        from its frame source), never from another thread.
+        """
+        self._detector.baseline = baseline
+        self._watcher = watcher
 
     def run(
         self,

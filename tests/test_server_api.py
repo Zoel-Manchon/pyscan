@@ -97,7 +97,7 @@ def test_the_right_token_is_let_in(client: TestClient) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["version"] and body["mode"] == "desktop"
-    assert body["schema"] == 2
+    assert body["schema"] == 3 and body["sites"] == ["local"] and body["sensors"] is None
     assert "Modbus" in body["captures"]["protocols"] and body["captures"]["local_files"] is True
 
 
@@ -388,7 +388,8 @@ def replay_learned(client: TestClient) -> dict[str, Any]:
 
 
 def test_a_baseline_is_learned_from_the_normal_shift(client: TestClient) -> None:
-    assert client.get("/api/v1/baselines").json() == {"versions": [], "learning": [], "current": None}
+    assert client.get("/api/v1/baselines").json() == {"site": "local", "local": True, "versions": [], "learning": [],
+                                                       "current": None}
     assert client.get("/api/v1/baselines/1").status_code == 404
     lab = learn_lab(client)
     assert lab["normal"]["name"].startswith("Lab normal shift")
@@ -544,6 +545,21 @@ def test_only_a_deviation_can_be_accepted(client: TestClient, engine: Engine) ->
     no_baseline = client.post(f"/api/v1/alerts/{loose_id}/accept", json={"confirmed": True})
     assert no_baseline.status_code == 400 and "learn one first" in no_baseline.json()["detail"]
     assert engine.store.alert(loose_id)["state"] == "new"
+
+
+def test_alarms_are_listed_and_acknowledged_by_site(client: TestClient, engine: Engine) -> None:
+    alert = Alert(1.0, Severity.HIGH, "10.0.0.66", "10.0.0.2", "Modbus", "Write", "T0855", "Isolate")
+    (here,) = (row["id"] for row in engine.store.add_alerts(None, [alert]))
+    (there,) = (row["id"] for row in engine.store.for_site("plant-north", "line-2").add_alerts(None, [alert]))
+
+    north = client.get("/api/v1/alerts", params={"site": "plant-north"}).json()
+    assert [row["id"] for row in north] == [there]
+    assert north[0]["site"] == "plant-north" and north[0]["sensor"] == "line-2"
+
+    moved = client.post("/api/v1/alerts/acknowledge-all", json={"site": "plant-north"}).json()["moved"]
+    assert moved == [there]
+    assert engine.store.alert(here)["state"] == "new"
+    assert client.post("/api/v1/alerts/acknowledge-all", json={}).json()["moved"] == [here]
 
 
 # ---------------------------------------------------------------------------

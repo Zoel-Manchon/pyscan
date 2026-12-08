@@ -24,6 +24,7 @@ from pyscan.adapters.capture.pcap_reader import read_pcap  # noqa: E402
 from pyscan.adapters.capture.pcap_writer import write_pcap  # noqa: E402
 from pyscan.cli.main import app as cli  # noqa: E402
 from pyscan.domain import ot_traffic  # noqa: E402
+from pyscan.domain.inventory import Sighting  # noqa: E402
 from pyscan.domain.ot_detect import Alert, Severity  # noqa: E402
 from pyscan.domain.packet import LINKTYPE_ETHERNET  # noqa: E402
 from pyscan.server import config as config_module  # noqa: E402
@@ -40,7 +41,6 @@ from pyscan.server.store import (  # noqa: E402
     SYSTEM,
     Actor,
     AlertState,
-    PassiveAsset,
     RunStatus,
     Store,
     StoreError,
@@ -214,7 +214,8 @@ def test_a_schema_1_database_is_brought_up_to_date(tmp_path: Path, monkeypatch: 
 
     store = Store(path)
     try:
-        assert store.schema_version == SCHEMA_VERSION == 2
+        assert store.schema_version == SCHEMA_VERSION == 3
+        assert store.sensors() == [] and store.sites() == ["local"]
         (old,) = store.alerts()
         assert (old["category"], old["key"], old["summary"]) == ("rule", [], "Write")
         (asset,) = store.assets()
@@ -246,14 +247,14 @@ def test_passive_and_active_sightings_keep_their_sources(tmp_path: Path) -> None
     try:
         store.see_asset("10.0.0.5", "scan", open_ports=[502], services={"502": "modbus"}, protocols=["Modbus"],
                         when=3.0)
-        store.see_passive(PassiveAsset("10.0.0.5", 5.0, 9.0, frozenset({"Modbus", "S7comm"}),
+        store.see_passive(Sighting("10.0.0.5", 5.0, 9.0, frozenset({"Modbus", "S7comm"}),
                                        frozenset({"10.0.0.1"}), "PLC", "serves Modbus", mac="00:80:f4:01:02:03",
                                        vendor="Schneider Electric", identity=identity))
         # A later sighting without a MAC or an identity keeps the ones on file.
-        store.see_passive(PassiveAsset("10.0.0.5", 2.0, 12.0, frozenset({"Modbus"}), frozenset({"10.0.0.2"}),
+        store.see_passive(Sighting("10.0.0.5", 2.0, 12.0, frozenset({"Modbus"}), frozenset({"10.0.0.2"}),
                                        "PLC", "serves Modbus"))
         peers = frozenset(f"10.1.0.{n}" for n in range(100))
-        store.see_passive(PassiveAsset("10.0.0.9", 4.0, 4.0, frozenset({"DNP3"}), peers, "HMI", "reads"))
+        store.see_passive(Sighting("10.0.0.9", 4.0, 4.0, frozenset({"DNP3"}), peers, "HMI", "reads"))
 
         merged, passive = store.assets()
         assert merged["seen_by"] == ["monitor", "scan"]
@@ -270,9 +271,9 @@ def test_passive_and_active_sightings_keep_their_sources(tmp_path: Path) -> None
         assert "mac" not in passive["sources"]
 
         # A later run in which a station only wrote keeps what an earlier one showed it to be.
-        store.see_passive(PassiveAsset("10.0.0.7", 1.0, 1.0, frozenset({"Modbus"}), frozenset({"10.0.0.5"}),
+        store.see_passive(Sighting("10.0.0.7", 1.0, 1.0, frozenset({"Modbus"}), frozenset({"10.0.0.5"}),
                                        "Engineering workstation", "programs"))
-        store.see_passive(PassiveAsset("10.0.0.7", 8.0, 8.0, frozenset({"Modbus"}), frozenset({"10.0.0.5"}),
+        store.see_passive(Sighting("10.0.0.7", 8.0, 8.0, frozenset({"Modbus"}), frozenset({"10.0.0.5"}),
                                        "Unknown", "writes"))
         ews = next(row for row in store.assets() if row["address"] == "10.0.0.7")
         assert (ews["role"], ews["role_evidence"]) == ("Engineering workstation", "programs")
@@ -721,15 +722,21 @@ def test_a_port_in_use_is_one_sentence() -> None:
 def test_pyscan_desktop_hands_over_to_the_launcher(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, Any] = {}
 
-    def fake_run(data_dir: Path | None, *, browser: bool = False) -> int:
-        seen.update(data_dir=data_dir, browser=browser)
+    def fake_run(data_dir: Path | None, *, browser: bool = False, sensors: Any = None,
+                 sensor_address: str | None = None) -> int:
+        seen.update(data_dir=data_dir, browser=browser, sensors=sensors, sensor_address=sensor_address)
         return 0
 
     monkeypatch.setattr(desktop, "run_desktop", fake_run)
     result = CliRunner().invoke(cli, ["desktop", "--browser", "--data-dir", "here"])
-    assert result.exit_code == 0 and seen == {"data_dir": Path("here"), "browser": True}
+    assert result.exit_code == 0
+    assert seen == {"data_dir": Path("here"), "browser": True, "sensors": None, "sensor_address": None}
+    result = CliRunner().invoke(cli, ["desktop", "--browser", "--sensors", "8765", "--sensor-address", "lab.example"])
+    assert result.exit_code == 0 and seen["sensors"] == ("127.0.0.1", 8765) and seen["sensor_address"] == "lab.example"
+    CliRunner().invoke(cli, ["desktop", "--browser", "--sensors", "10.0.0.5:9000"])
+    assert seen["sensors"] == ("10.0.0.5", 9000)
 
-    def broken(data_dir: Path | None, *, browser: bool = False) -> int:
+    def broken(data_dir: Path | None, *, browser: bool = False, **_options: Any) -> int:
         raise desktop.DesktopError("The console window needs pywebview.")
 
     monkeypatch.setattr(desktop, "run_desktop", broken)

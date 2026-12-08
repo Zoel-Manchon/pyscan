@@ -31,6 +31,7 @@ from pyscan.server import runner
 from pyscan.server.api import Console
 from pyscan.server.config import LOOPBACK, Mode, ServerConfig, default_data_dir
 from pyscan.server.engine import Engine
+from pyscan.server.errors import EngineError
 from pyscan.server.store import StoreError
 
 TITLE = "pyscan"
@@ -134,17 +135,23 @@ def run_desktop(
     self_test: bool = False,
     webview: ModuleType | None = None,
     stop: threading.Event | None = None,
+    sensors: tuple[str, int] | None = None,
+    sensor_address: str | None = None,
 ) -> int:
-    """Start the engine and the API on loopback, then show the console. Returns an exit code."""
+    """Start the engine and the API on loopback, then show the console. Returns an exit code.
+
+    With `sensors`, the console also listens there for sensors at other sites;
+    the API itself stays on loopback.
+    """
     folder = data_dir or default_data_dir()
     _quiet_streams(folder)
     if not (browser or self_test) and webview is None:
         webview = load_webview()  # before anything starts: fail early, in one sentence
     sock = runner.bind(LOOPBACK, 0)
-    config = runner.make_config(sock, folder, mode=Mode.DESKTOP)
+    config = runner.make_config(sock, folder, mode=Mode.DESKTOP, sensors=sensors, sensor_address=sensor_address)
     try:
         engine = Engine(config)
-    except StoreError:
+    except (StoreError, EngineError):
         sock.close()
         raise
     server = runner.ServerThread(Console(engine), sock)
@@ -158,6 +165,8 @@ def run_desktop(
             return 1 if problems else 0
         if browser:
             print(f"pyscan console: {config.launch_url}")
+            if engine.sensors is not None:
+                print(f"pyscan sensors connect to: {engine.sensors.address}:{engine.sensors.port}")
             print("Keep this link private: it signs a browser in. Press Ctrl+C to stop.")
             webbrowser.open(config.launch_url)
             waiter = stop or threading.Event()

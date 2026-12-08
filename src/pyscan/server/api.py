@@ -17,7 +17,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
@@ -28,7 +28,7 @@ from starlette.concurrency import run_in_threadpool
 from pyscan import __version__
 from pyscan.adapters.output.siem import Format
 from pyscan.server.captures import PROTOCOL_CHOICES, PacketFilter
-from pyscan.server.engine import Engine, alert_json
+from pyscan.server.engine import Engine
 from pyscan.server.errors import ConfirmationRequired, ConsoleError, EngineError, NotFound
 from pyscan.server.security import (
     SUBPROTOCOL,
@@ -41,6 +41,10 @@ from pyscan.server.security import (
 )
 from pyscan.server.store import Actor, AlertState
 from pyscan.server.system import interfaces
+from pyscan.server.views import alert_json
+
+if TYPE_CHECKING:
+    from pyscan.server.sensors import SensorHub
 
 STATIC = Path(__file__).parent / "static"
 HTML_MARK = "__PYSCAN_SESSION__"  # where the page template takes its per-launch key
@@ -99,6 +103,7 @@ class AlertStateIn(BaseModel):
 
 class AcknowledgeAllIn(BaseModel):
     severity: SeverityName | None = None
+    site: str | None = Field(None, max_length=64)
 
 
 class NoteIn(BaseModel):
@@ -146,6 +151,24 @@ class EnabledIn(BaseModel):
 
 class ReportIn(BaseModel):
     run_id: int
+
+
+Site = Annotated[str | None, Query(max_length=64, description="A site's name; this console's own when left out.")]
+
+
+class EnrollIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64)
+    site: str = Field(..., min_length=1, max_length=64)
+    confirmed: bool = False
+
+
+class RevokeIn(BaseModel):
+    confirmed: bool = False
+
+
+class SensorLearnIn(BaseModel):
+    seconds: int = Field(3600, ge=10, le=7 * 24 * 3600)
+    note: str = Field("", max_length=500)
 
 
 # ---------------------------------------------------------------------------
@@ -302,12 +325,12 @@ def build_app(engine: Engine, auth: TokenAuthenticator) -> FastAPI:
 
     # -- the learned baseline -----------------------------------------------
     @app.get("/api/v1/baselines")
-    async def baselines(_actor: Viewer) -> dict[str, Any]:
-        return engine.learned()
+    async def baselines(_actor: Viewer, site: Site = None) -> dict[str, Any]:
+        return engine.learned(site)
 
     @app.get("/api/v1/baselines/{version}")
-    async def baseline_matrix(version: int, _actor: Viewer) -> dict[str, Any]:
-        return engine.learned_matrix(version)
+    async def baseline_matrix(version: int, _actor: Viewer, site: Site = None) -> dict[str, Any]:
+        return engine.learned_matrix(version, site)
 
     @app.post("/api/v1/baselines/learn", status_code=201)
     async def learn(body: LearnIn, actor: Configurer) -> dict[str, Any]:
@@ -328,6 +351,7 @@ def build_app(engine: Engine, auth: TokenAuthenticator) -> FastAPI:
         run_id: int | None = None,
         before: int | None = None,
         category: Literal["rule", "deviation", "asset"] | None = None,
+        site: Site = None,
         limit: int = Query(200, ge=1, le=1000),
     ) -> list[Any]:
         rows = engine.store.alerts(
@@ -336,6 +360,7 @@ def build_app(engine: Engine, auth: TokenAuthenticator) -> FastAPI:
             run_id=run_id,
             before=before,
             category=category,
+            site=site,
             limit=limit,
         )
         return [alert_json(row) for row in rows]
@@ -358,7 +383,7 @@ def build_app(engine: Engine, auth: TokenAuthenticator) -> FastAPI:
 
     @app.post("/api/v1/alerts/acknowledge-all")
     async def acknowledge_all(body: AcknowledgeAllIn, actor: Operator) -> dict[str, Any]:
-        moved = engine.acknowledge_all(body.severity.upper() if body.severity else None, actor)
+        moved = engine.acknowledge_all(body.severity.upper() if body.severity else None, actor, body.site)
         return {"moved": moved}
 
     @app.post("/api/v1/alerts/{alert_id}/notes", status_code=201)
@@ -440,14 +465,47 @@ def build_app(engine: Engine, auth: TokenAuthenticator) -> FastAPI:
         return engine.scan_results(run_id)
 
     @app.get("/api/v1/assets")
-    async def assets(_actor: Viewer) -> list[Any]:
-        return engine.assets()
+    async def assets(_actor: Viewer, site: Site = None) -> list[Any]:
+        return engine.assets(site)
 
     @app.get("/api/v1/assets/changes")
     async def asset_changes(
-        _actor: Viewer, address: str | None = Query(None, max_length=64), limit: int = Query(200, ge=1, le=2000)
+        _actor: Viewer, address: str | None = Query(None, max_length=64), limit: int = Query(200, ge=1, le=2000),
+        site: Site = None,
     ) -> list[Any]:
-        return engine.asset_changes(address, limit)
+        return engine.asset_changes(address, limit, site)
+
+    # -- sites and sensors --------------------------------------------------
+    @app.get("/api/v1/sites")
+    async def sites(_actor: Viewer) -> list[Any]:
+        return await run_in_threadpool(engine.sites)
+
+    def hub() -> SensorHub:
+        if engine.sensors is None:
+            raise EngineError("This console takes no sensors: start it with --sensors [HOST:]PORT.")
+        return engine.sensors
+
+    @app.get("/api/v1/sensors")
+    async def sensors(_actor: Viewer) -> dict[str, Any]:
+        if engine.sensors is None:
+            return {"enabled": False, "sensors": [], "pending": [], "listening": None, "fingerprint": None}
+        return {"enabled": True, **await run_in_threadpool(engine.sensors.sensors)}
+
+    @app.post("/api/v1/sensors/enroll", status_code=201)
+    async def enroll(body: EnrollIn, actor: Configurer) -> dict[str, Any]:
+        return await run_in_threadpool(hub().enroll, body.name, body.site, body.confirmed, actor)
+
+    @app.delete("/api/v1/sensors/enrollments/{enrollment_id}")
+    async def cancel_enrollment(enrollment_id: int, actor: Configurer) -> dict[str, Any]:
+        return await run_in_threadpool(hub().cancel_enrollment, enrollment_id, actor)
+
+    @app.post("/api/v1/sensors/{sensor_id}/revoke")
+    async def revoke(sensor_id: int, body: RevokeIn, actor: Configurer) -> dict[str, Any]:
+        return await run_in_threadpool(hub().revoke, sensor_id, body.confirmed, actor)
+
+    @app.post("/api/v1/sensors/{sensor_id}/learn", status_code=201)
+    async def sensor_learn(sensor_id: int, body: SensorLearnIn, actor: Configurer) -> dict[str, Any]:
+        return await run_in_threadpool(hub().learn, sensor_id, body.seconds, body.note, actor)
 
     # -- SIEM ---------------------------------------------------------------
     @app.get("/api/v1/siem")

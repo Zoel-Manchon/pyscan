@@ -3,7 +3,7 @@
 import { get, on } from "../api.js";
 import { PRIORITIES, ago, count, dateTime, empty, h, plural, replace, severityText, table } from "../dom.js";
 
-const KIND = { replay: "Replay", watch: "Watch", record: "Recording", scan: "Scan", sweep: "Sweep", learn: "Learn" };
+const KIND = { replay: "Replay", watch: "Watch", record: "Recording", scan: "Scan", sweep: "Sweep", learn: "Learn", sensor: "Sensor" };
 
 function runSummary(run) {
   const s = run.summary ?? {};
@@ -11,11 +11,13 @@ function runSummary(run) {
   if (run.kind === "record") return `${plural(s.packets ?? 0, "packet")} recorded`;
   if (run.kind === "learn") return s.version ? `Version ${s.version}: ${plural(s.edges ?? 0, "edge")}` : `${plural(s.edges ?? 0, "edge")}, not saved`;
   if (run.kind === "scan" || run.kind === "sweep") return s.open !== undefined ? `${plural(s.open, "open port")}` : "";
+  if (run.kind === "sensor") return `${plural(s.alerts ?? 0, "alert")} from ${plural(s.frames ?? 0, "frame")}`;
   return "";
 }
 
 function runTarget(run) {
   const p = run.params ?? {};
+  if (run.kind === "sensor") return `${p.name ?? "sensor"} at ${p.site ?? run.site}`;
   return p.capture ?? p.target ?? p.network ?? p.iface ?? (["watch", "record", "learn"].includes(run.kind) ? "default interface" : "-");
 }
 
@@ -90,6 +92,22 @@ function siemPlate(status, navigate) {
       h("dt", {}, "Failed"), h("dd", { class: siem.failed ? "error-text" : "" }, count(siem.failed))));
 }
 
+// Shown only on a console that takes sensors. One not reporting is a site the console no longer sees.
+function sensorsPlate(status, navigate) {
+  const sensors = status.sensors;
+  const quiet = sensors.enrolled - sensors.connected;
+  const others = (status.sites ?? []).filter((site) => site !== status.site).length;
+  return h("section", { class: `plate ${quiet ? "failing" : ""}`, "aria-labelledby": "plate-sensors" },
+    h("div", { class: "plate-head" }, h("h3", { id: "plate-sensors" }, "Sensors"),
+      h("button", { type: "button", class: "quiet", onclick: () => navigate("sensors") }, sensors.enrolled ? "Open Sensors" : "Add a sensor")),
+    h("dl", { class: "facts" },
+      h("dt", {}, "Listening on"), h("dd", { class: "mono" }, sensors.listening),
+      h("dt", {}, "Enrolled"), h("dd", {}, count(sensors.enrolled)),
+      h("dt", {}, "Reporting"), h("dd", { class: quiet ? "error-text" : "" },
+        quiet ? `${count(sensors.connected)}: ${plural(quiet, "sensor")} not reporting` : count(sensors.connected)),
+      h("dt", {}, "Other sites"), h("dd", {}, count(others))));
+}
+
 function enginePlate(status) {
   return h("section", { class: "plate", "aria-labelledby": "plate-engine" },
     h("div", { class: "plate-head" }, h("h3", { id: "plate-engine" }, "Engine")),
@@ -135,7 +153,8 @@ export default {
         replace(plates, h("p", { class: "error-text" }, error.message));
         return;
       }
-      replace(plates, capturePlate(status), alarmsPlate(status, navigate), siemPlate(status, navigate), enginePlate(status));
+      replace(plates, capturePlate(status), alarmsPlate(status, navigate), siemPlate(status, navigate),
+        status.sensors ? sensorsPlate(status, navigate) : null, enginePlate(status));
       if (!runs.length) {
         replace(recent, gettingStarted(navigate));
         recent.classList.remove("plate");
@@ -160,6 +179,7 @@ export default {
               if (r.kind === "replay" || r.kind === "watch") navigate("monitor", { run: r.id });
               else if (r.kind === "scan") navigate("scan", { run: r.id });
               else if (r.kind === "sweep") navigate("sweep", { run: r.id });
+              else if (r.kind === "sensor") navigate("monitor", { site: r.site });
               else navigate("captures");
             },
           },
@@ -167,7 +187,7 @@ export default {
     };
 
     draw();
-    const offs = [on("run", draw), on("siem", () => {}), on("resync", draw)];
+    const offs = [on("run", draw), on("siem", () => {}), on("sensors", draw), on("resync", draw)];
     const timer = setInterval(draw, 20000);
     return () => {
       offs.forEach((off) => off());
