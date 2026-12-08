@@ -25,7 +25,7 @@ from typing import Any
 
 from pyscan.adapters.capture.pcap_reader import open_capture
 from pyscan.adapters.output.sanitize import safe_text
-from pyscan.domain.ot_detect import OT_PORTS
+from pyscan.domain.ot_ports import OT_PROTOCOLS, ot_protocol
 from pyscan.domain.packet import Packet, decode
 from pyscan.server.config import ServerConfig
 from pyscan.server.errors import EngineError, Forbidden, NotFound
@@ -38,7 +38,7 @@ MAX_PAGE = 500
 MAX_CURSORS = 8  # open (capture, filter) cursors kept for "Next"
 FRAME_CACHE = 2000  # recently shown frames kept for the detail view
 HEX_LIMIT = 4096  # bytes of a frame shown in the hex view
-OT_NAMES = tuple(OT_PORTS.values())
+OT_NAMES = OT_PROTOCOLS
 PROTOCOL_CHOICES = ("TCP", "UDP", "ICMP", "ICMPv6", "ARP", "OT", *OT_NAMES)
 
 _NAME = re.compile(r"[^A-Za-z0-9._ -]+")
@@ -57,11 +57,7 @@ def safe_name(name: str, fallback: str = "capture.pcap") -> str:
 
 def protocol_of(packet: Packet) -> str:
     """The OT protocol when there is one, otherwise the transport: what a person filters on."""
-    if packet.protocol == "TCP":
-        for port in (packet.dport, packet.sport):
-            if port is not None and port in OT_PORTS:
-                return OT_PORTS[port]
-    return packet.protocol
+    return ot_protocol(packet) or packet.protocol
 
 
 @dataclass(frozen=True, slots=True)

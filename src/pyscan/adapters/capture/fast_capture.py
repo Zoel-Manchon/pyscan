@@ -30,7 +30,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Protocol, cast
 
-from pyscan.domain.ot_detect import OT_PORTS
+from pyscan.domain.ot_ports import OT_PORTS, OT_UDP_PORTS
 
 Frame = tuple[float, int, bytes]
 
@@ -70,12 +70,15 @@ class BatchCapture(Protocol):
 def ot_filters() -> list[str]:
     """The default kernel filter: the OT ports, tagged or untagged.
 
-    SPAN ports on plant networks often carry 802.1Q tags, and a plain
+    The UDP ports are DNP3 over UDP, EtherNet/IP's ListIdentity broadcasts
+    and its cyclic I/O. SPAN ports on plant networks often carry 802.1Q tags, and a plain
     `tcp port 502` does not see inside them. The VLAN-aware form comes first;
     on links without VLANs (loopback, Linux "any") libpcap refuses it and the
     plain form is applied instead.
     """
-    plain = " or ".join(f"tcp port {port}" for port in OT_PORTS)
+    plain = " or ".join(
+        [f"tcp port {port}" for port in OT_PORTS] + [f"udp port {port}" for port in OT_UDP_PORTS]
+    )
     return [f"{plain} or (vlan and ({plain}))", plain]
 
 

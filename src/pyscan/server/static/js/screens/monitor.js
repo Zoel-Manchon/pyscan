@@ -1,17 +1,19 @@
 // The OT monitor: the command centre. Where the traffic comes from, who is
 // allowed to drive the process, the alarm list with its lifecycle, the
-// sources that are not the HMI, and the timeline that becomes the report.
+// sources the alarms name, and the timeline that becomes the report.
 
 import { get, on, post, query } from "../api.js";
 import {
   PRIORITIES, WORD, clock, count, dateTime, empty, field, h, plural, problem, replace, segmented, select,
   severityBadge, severityText, toast,
 } from "../dom.js";
+import { acceptDeviation, acceptedText, kindTag, route } from "../deviations.js";
 
 const PAGE = 100;
 const MAX_SHOWN = 600; // alarms kept on screen; older ones are a "Show older" away
 const STATES = [["open", "Open"], ["new", "New"], ["acknowledged", "Acknowledged"], ["closed", "Closed"], ["all", "All"]];
 const SPEEDS = [["0", "As fast as possible"], ["1", "At capture speed"], ["10", "Ten times capture speed"]];
+const KINDS = [["", "Every kind"], ["rule", "Rules"], ["deviation", "Baseline deviations"], ["asset", "Inventory changes"]];
 
 function statesFor(filter) {
   if (filter === "open") return ["new", "acknowledged"];
@@ -26,6 +28,7 @@ export default {
     const view = {
       filter: params.get("state") ?? "open",
       severity: params.get("severity") ?? "",
+      category: params.get("category") ?? "",
       runId: params.get("run") ? Number(params.get("run")) : null,
       run: null,
       oldest: null,
@@ -39,7 +42,7 @@ export default {
     root.append(h("div", { class: "display-head" },
       h("div", {},
         h("h1", {}, "OT monitor"),
-        h("p", {}, "Raises an alarm when anything but the HMI writes to, or commands, a protected Modbus, IEC-104 or S7comm device.")),
+        h("p", {}, "Raises an alarm when anything but the HMI writes to, or commands, a protected Modbus, IEC-104, S7comm, DNP3 or EtherNet/IP device; with a learned baseline, also on whatever departs from it.")),
       runState));
 
     // -- source and baseline ----------------------------------------------------
@@ -52,6 +55,8 @@ export default {
     const bpf = h("input", { id: "bpf", class: "mono", placeholder: "blank: the OT ports (rust back end)", autocomplete: "off", spellcheck: "false" });
     const backend = select([["auto", "Automatic"], ["rust", "rust"], ["scapy", "scapy"], ["af_packet", "af_packet"]], "auto", { id: "backend" });
     const start = h("button", { type: "button", class: "primary" }, "Start replay");
+    const learnedBox = h("input", { type: "checkbox", id: "learned", checked: true });
+    const learnedWord = h("span", {}, "Watch for deviations from the learned baseline");
 
     const replayFields = h("div", { class: "row" },
       field("Capture", captureSelect), field("Speed", speed));
@@ -69,8 +74,10 @@ export default {
       h("div", { class: "plate-head" }, h("h3", { id: "monitor-source" }, "Traffic and baseline"), sourceSwitch),
       h("div", { class: "grid-2" },
         h("div", { class: "stack" }, replayFields, watchFields),
-        h("div", { class: "row" },
-          field("Legitimate HMI", hmi), field("Protected PLCs and RTUs", plcs), field("Show", floor))),
+        h("div", { class: "stack" },
+          h("div", { class: "row" },
+            field("Legitimate HMI", hmi), field("Protected PLCs and RTUs", plcs), field("Show", floor)),
+          h("label", { class: "check" }, learnedBox, learnedWord))),
       h("div", { class: "row spaced" }, start,
         h("span", { class: "hint" }, "Changing the baseline applies to the next run; alarms already raised keep their priority.")));
     root.append(controls);
@@ -86,6 +93,7 @@ export default {
     };
     drawAckAll();
     const priority = select([["", "Every priority"], ...PRIORITIES.map((p) => [p, WORD[p]])], view.severity, { "aria-label": "Priority" });
+    const kind = select(KINDS, view.category, { "aria-label": "Kind of alarm" });
     const stateSwitch = segmented(STATES, view.filter, (key) => {
       view.filter = key;
       reload();
@@ -99,11 +107,11 @@ export default {
     root.append(h("div", { class: "grid-main-side spaced" },
       h("section", { class: "plate", "aria-labelledby": "monitor-alarms" },
         h("div", { class: "plate-head" }, h("h3", { id: "monitor-alarms" }, "Alarms"), tally),
-        h("div", { class: "list-tools" }, stateSwitch, priority, h("span", { class: "spacer" }), ackAll),
+        h("div", { class: "list-tools" }, stateSwitch, priority, kind, h("span", { class: "spacer" }), ackAll),
         list, more),
       h("div", { class: "stack" },
         h("section", { class: "plate", "aria-labelledby": "monitor-hostile" },
-          h("div", { class: "plate-head" }, h("h3", { id: "monitor-hostile" }, "Sources that are not the HMI")), hostile),
+          h("div", { class: "plate-head" }, h("h3", { id: "monitor-hostile" }, "Alarm sources")), hostile),
         h("section", { class: "plate", "aria-labelledby": "monitor-timeline" },
           h("div", { class: "plate-head" }, h("h3", { id: "monitor-timeline" }, "Timeline"),
             h("button", { type: "button", class: "quiet", onclick: () => navigate("reports", view.run ? { run: view.run.id } : {}) }, "Write the report")),
@@ -113,7 +121,8 @@ export default {
     // -- alarms ----------------------------------------------------------------
     const matches = (alert) => {
       const states = statesFor(view.filter);
-      return (!states.length || states.includes(alert.state)) && (!view.severity || alert.severity === view.severity);
+      return (!states.length || states.includes(alert.state)) && (!view.severity || alert.severity === view.severity)
+        && (!view.category || alert.category === view.category);
     };
 
     function alarmItem(alert) {
@@ -124,10 +133,24 @@ export default {
       const notes = h("div", { class: "alarm-notes", hidden: true });
       const drawActions = (state) => {
         replace(actions,
+          alert.category === "deviation" && state !== "closed"
+            ? h("button", { type: "button", class: "small", "aria-describedby": about, title: "Add this to the learned baseline, as a new version", onclick: (event) => accept(event.currentTarget) }, "Accept")
+            : null,
           state === "new" ? h("button", { type: "button", class: "small", "aria-describedby": about, onclick: () => move([alert.id], "acknowledged") }, "Acknowledge") : null,
           state !== "closed" ? h("button", { type: "button", class: "small", "aria-describedby": about, onclick: () => move([alert.id], "closed") }, "Close") : null,
           h("button", { type: "button", class: "small quiet", "aria-describedby": about, "aria-expanded": "false", onclick: (event) => toggleNotes(event.currentTarget) },
             alert.note_count ? `Notes (${alert.note_count})` : "Add note"));
+      };
+      const accept = async (button) => {
+        button.disabled = true;
+        try {
+          const done = await acceptDeviation(alert.id);
+          if (done) toast(acceptedText(done));
+        } catch (error) {
+          problem(error);
+        } finally {
+          button.disabled = false;
+        }
       };
       const toggleNotes = async (button) => {
         const opening = notes.hidden;
@@ -179,10 +202,10 @@ export default {
         h("div", { class: "alarm-when" }, h("span", { class: "visually-hidden" }, "Raised at "), clock(alert.ts)),
         h("div", { class: "alarm-body" },
           h("div", {},
-            h("span", { class: "alarm-route" }, alert.src, h("span", { class: "arrow" }, " to "), alert.dst),
-            h("span", { class: "proto-ot" }, alert.protocol)),
+            h("span", { class: "alarm-route" }, route(alert)),
+            h("span", { class: "proto-ot" }, alert.protocol), kindTag(alert)),
           h("div", { class: "alarm-summary", id: about }, alert.summary),
-          h("div", { class: "alarm-more" }, "ATT&CK ", h("b", {}, alert.technique)),
+          alert.technique ? h("div", { class: "alarm-more" }, "ATT&CK ", h("b", {}, alert.technique)) : null,
           h("div", { class: "alarm-more" }, "Action ", h("b", {}, alert.action))),
         actions,
         notes,
@@ -203,8 +226,16 @@ export default {
     }
 
     async function loadPage(before) {
-      const rows = await get(`/alerts${query({ state: statesFor(view.filter), severity: view.severity || undefined, before, limit: PAGE })}`);
-      if (!before) replace(list);
+      const rows = await get(`/alerts${query({ state: statesFor(view.filter), severity: view.severity || undefined, category: view.category || undefined, before, limit: PAGE })}`);
+      if (!before) {
+        // Alarms that arrived live while this page was on its way are newer
+        // than it: they stay, on top. Dropping them here would leave them
+        // counted as shown but drawn nowhere.
+        const fetched = new Set(rows.map((row) => row.id));
+        const live = [...view.shown.entries()].filter(([id]) => !fetched.has(id)).sort(([a], [b]) => b - a);
+        view.shown = new Map(live);
+        replace(list, live.map(([, item]) => item));
+      }
       for (const row of rows) {
         if (view.shown.has(row.id)) continue;
         const item = alarmItem(row);
@@ -273,6 +304,10 @@ export default {
       drawAckAll();
       reload();
     });
+    kind.addEventListener("change", () => {
+      view.category = kind.value;
+      reload();
+    });
     ackAll.addEventListener("click", async () => {
       const label = view.severity ? `every new ${WORD[view.severity].toLowerCase()} alarm` : "every new alarm";
       try {
@@ -293,7 +328,7 @@ export default {
         try {
           const rows = await get(`/hostile${query({ run_id: view.run?.id })}`);
           if (!rows.length) {
-            replace(hostile, h("p", { class: "muted" }, "None so far. With the HMI set, any other source writing to a protected device is listed here."));
+            replace(hostile, h("p", { class: "muted" }, "None so far. Every source an alarm names is listed here, the one with the most critical alarms first."));
             return;
           }
           replace(hostile, h("div", { class: "table-wrap" }, h("table", {},
@@ -354,7 +389,8 @@ export default {
       }
       const s = { ...(run.summary ?? {}), ...(progress ?? {}) };
       const what = run.kind === "replay" ? `Replay of ${run.params.capture}` : `Watching ${run.params.iface || "the default interface"}`;
-      const figures = `${plural(s.alerts ?? 0, "alarm")} from ${plural(s.packets ?? 0, "OT packet")} (${count(s.frames ?? 0)} frames)`;
+      const learnt = run.params.learned_version ? `, ${plural(s.deviations ?? 0, "deviation")} from version ${run.params.learned_version}` : "";
+      const figures = `${plural(s.alerts ?? 0, "alarm")} from ${plural(s.packets ?? 0, "OT packet")} (${count(s.frames ?? 0)} frames)${learnt}`;
       if (run.running) {
         const stop = h("button", { type: "button" }, "Stop");
         stop.addEventListener("click", async () => {
@@ -392,7 +428,7 @@ export default {
     }
 
     start.addEventListener("click", async () => {
-      const baseline = { hmi: hmi.value, plcs: plcs.value, min_severity: floor.value };
+      const baseline = { hmi: hmi.value, plcs: plcs.value, min_severity: floor.value, learned: learnedBox.checked && !learnedBox.disabled };
       start.disabled = true;
       try {
         let run;
@@ -419,7 +455,8 @@ export default {
     // -- the choices ------------------------------------------------------------
     async function loadChoices() {
       try {
-        const [captures, interfaces, baseline] = await Promise.all([get("/captures"), get("/interfaces"), get("/baseline")]);
+        const [captures, interfaces, baseline, learned] = await Promise.all([get("/captures"), get("/interfaces"), get("/baseline"), get("/baselines")]);
+        drawLearned(learned);
         replace(captureSelect, captures.length
           ? captures.map((c) => h("option", { value: c.id, selected: String(c.id) === params.get("capture") }, `${c.name}${c.packets !== null ? ` (${count(c.packets)} packets)` : ""}`))
           : h("option", { value: "" }, "No captures yet"));
@@ -431,6 +468,17 @@ export default {
       } catch (error) {
         problem(error);
       }
+    }
+
+    function drawLearned(learned) {
+      const current = learned.current;
+      learnedBox.disabled = !current;
+      learnedWord.textContent = current
+        ? `Watch for deviations from the learned baseline (version ${current.version}, ${plural(current.edges, "edge")})`
+        : "Watch for deviations from a learned baseline: none learned yet";
+      hmi.placeholder = current
+        ? "blank: the learned stations"
+        : "the station allowed to write, e.g. 10.10.30.10";
     }
 
     // -- live ------------------------------------------------------------------
@@ -455,6 +503,7 @@ export default {
         }
       }),
       on("capture", loadChoices),
+      on("baseline", () => get("/baselines").then(drawLearned).catch(problem)),
       on("resync", () => {
         reload();
         loadRun();

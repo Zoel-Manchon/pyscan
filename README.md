@@ -12,9 +12,9 @@
 [![CI](https://github.com/Zoel-Manchon/pyscan/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Zoel-Manchon/pyscan/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Zoel-Manchon/pyscan/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/Zoel-Manchon/pyscan/actions/workflows/codeql.yml)
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11_|_3.12_|_3.13-3776AB?style=flat-square&logo=python&logoColor=white)
-![coverage](https://img.shields.io/badge/coverage-92%25-3FB950?style=flat-square)
+![coverage](https://img.shields.io/badge/coverage-93%25-3FB950?style=flat-square)
 ![mypy strict](https://img.shields.io/badge/mypy-strict-2A6DB0?style=flat-square)
-![OT Modbus - IEC-104 - S7comm](https://img.shields.io/badge/OT-Modbus_--_IEC--104_--_S7comm-E8B339?style=flat-square)
+![OT Modbus - IEC-104 - S7comm - DNP3 - EtherNet/IP](https://img.shields.io/badge/OT-Modbus_--_IEC--104_--_S7comm_--_DNP3_--_EtherNet%2FIP-E8B339?style=flat-square)
 ![license MIT](https://img.shields.io/badge/license-MIT-2A3340?style=flat-square)
 
 
@@ -32,13 +32,13 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 
 |  |  |
 | --- | --- |
-| **What it is** | Two products in one core. A **red-team-shaped** scanner (six techniques, five protocols, CIDR sweep) and a **blue-team-shaped** monitor (an ICS intrusion detector with ATT&CK mapping), built on the same pure protocol codecs. |
+| **What it is** | Two products in one core. A **red-team-shaped** scanner (seven techniques, read-only identification of four OT protocols, CIDR sweep) and a **blue-team-shaped** monitor: an ICS intrusion detector over five OT protocols, a passive asset inventory and a baseline learned from normal operation, every alarm mapped to ATT&CK for ICS. Both are built on the same pure protocol codecs. |
 | **The one idea** | The engine never changes. A new scan technique is a new file and one `@register` line. A new output format is one interface. A whole second product — the IDS — is a new rule module over decoders that already existed. |
 | **Where the line is** | Probing (I/O) is kept apart from identifying (pure logic). The domain knows nothing about sockets, files, the terminal or Typer, so every rule and every codec is testable in memory. |
 | **Built with** | Python 3.11+ · asyncio · Typer · rich · Textual. The console adds FastAPI, uvicorn and pywebview, and ships as `pyscan.exe`. scapy is optional: the raw SYN scan, and live capture on Windows and macOS. So is a Rust capture core (`pyscan-capture`): libpcap on its own thread, with a kernel filter, on every OS. |
-| **Quality** | **483 tests** and 36 Rust tests, **92% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
+| **Quality** | **663 tests** and 36 Rust tests, **93% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
 | **OT posture** | Read-only, and meant for simulators. On live ICS gear the scan can *be* the incident. |
-| **Try it** | `pip install -e ".[desktop]"` then `pyscan desktop`, and follow the Lab screen. Or, in a terminal: `pyscan lab capture.pcap && pyscan monitor capture.pcap --hmi 10.10.30.10` |
+| **Try it** | `pip install -e ".[desktop]"` then `pyscan desktop`, and follow the Lab screen. Or, in a terminal: `pyscan lab capture.pcap`, then `pyscan baseline learn capture-normal.pcap` and `pyscan monitor capture.pcap --baseline baseline.json` |
 
 **Contents** — [What it does](#what-it-does) · [Quick start](#quick-start) ·
 [The console](#the-console) ·
@@ -76,7 +76,9 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 
 - **Modbus/TCP** — vendor / product / firmware, via the device-ID object.
 - **IEC 60870-5-104** — liveness, via a TESTFR keepalive.
-- **S7comm** — module order number (MLFB), via an SZL read.
+- **S7comm** — module order number (MLFB) and firmware version, via an SZL read.
+- **EtherNet/IP** — vendor, product name and code, revision and serial, via one
+  CIP ListIdentity.
 
 ### Capture and detection
 
@@ -85,10 +87,25 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
   resolution, streaming so a multi-gigabyte capture does not become
   multi-gigabyte memory. Ethernet, 802.1Q, Linux cooked capture, IPv4, IPv6 with
   extension headers, TCP, UDP, ICMP, ICMPv6, ARP.
-- **OT intrusion detection** — `pyscan monitor` watches Modbus, IEC-104 and
-  S7comm traffic against a baseline of who is allowed to drive the process, and
-  raises severity-rated alerts mapped to MITRE ATT&CK for ICS, each with the
-  action a responder should actually take.
+- **OT intrusion detection** — `pyscan monitor` watches Modbus, IEC-104,
+  S7comm, DNP3 and EtherNet/IP (with the CIP services it carries) against a
+  baseline of who is allowed to drive the process, and raises severity-rated
+  alerts mapped to MITRE ATT&CK for ICS, each with the action a responder should
+  actually take.
+- **Passive inventory** — every device that sends OT traffic, from the traffic
+  alone: address, MAC and maker (from a curated table of ICS vendors' MAC
+  prefixes shipped with pyscan; nothing is downloaded), the protocols it speaks,
+  whom it talks to, and the role it plays (PLC, HMI, engineering workstation),
+  with the evidence for it. Identity and firmware are read off the replies
+  other stations already asked for: Modbus device identification, the S7 SZL
+  and EtherNet/IP ListIdentity. A new device, a new protocol, or a changed
+  identity or firmware is an alarm.
+- **A learned baseline** — `pyscan baseline learn` watches a capture of normal
+  operation and records who talks to whom, over which protocol, and how
+  (read, write, program, mode change, diagnostics). The monitor then alarms on
+  whatever departs from it: a new talker pair, an operation a pair never did,
+  a write from a station that never wrote. It also suggests which stations are
+  the HMI and the PLCs, so `--hmi` becomes optional.
 - **SIEM forwarding** — pyscan is not a SIEM; it feeds the one a SOC already
   runs (Splunk, Sentinel, Elastic, QRadar, Wazuh). `--siem` streams every alert
   as CEF, or as JSON with ECS field names, over syslog (UDP or TCP) or into a
@@ -103,8 +120,9 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 - **One visual language** — the CLI and both TUIs share one palette
   (`adapters/output/theme.py`) built on the high-performance HMI rule: normal
   is grey, and colour means an alarm. A closed port is never red.
-- **A practice lab** — `pyscan lab` writes a capture with a full attack inside
-  it, built from the standard library alone.
+- **A practice lab** — `pyscan lab` writes two captures of the same plant, a
+  normal shift to learn from and a full attack, built from the standard library
+  alone.
 
 ### One console for all of it
 
@@ -123,13 +141,13 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 
 ```bash
 pip install -e ".[dev,tui]"     # or: make dev
-pytest -q                        # 483 tests (8 need the Rust core), 92% covered
+pytest -q                        # 663 tests (8 need the Rust core), 93% covered
 ```
 
 ### The offline demo — no network, no privileges, sixty seconds
 
 ```bash
-pyscan lab capture.pcap                       # a capture with an attack inside
+pyscan lab capture.pcap                       # an attack, and a normal shift beside it
 pyscan monitor capture.pcap \
     --hmi 10.10.30.10 --plc 10.10.30.21,10.10.40.7
 ```
@@ -207,6 +225,48 @@ pyscan monitor capture.pcapng --hmi 10.10.30.10 --report incident.md
 sudo pyscan monitor --live --iface eth0 --tui      # the command centre, live
 ```
 
+#### Learning the baseline instead of declaring it
+
+`--hmi` asks you to know which station drives the process. Often nobody is
+sure. Learn it from a capture of a normal shift instead, then watch for what
+departs from it:
+
+```bash
+pyscan baseline learn normal.pcapng --out baseline.json   # the matrix, and the roles it suggests
+pyscan monitor capture.pcapng --baseline baseline.json    # no --hmi: the learned stations stand in
+pyscan monitor --live --iface eth0 --baseline baseline.json --tui
+```
+
+`baseline learn` prints the communication matrix and the role it infers for
+each address, with the evidence. On the lab's normal shift:
+
+```
+Suggested roles  from what each address did, not from its name ────────────────
+Address       Role                      Device                        Evidence
+10.10.30.10   HMI                       Dell                          Polls: sent 39 reads and 2 writes,
+                                                                      nothing that changes logic
+10.10.30.15   Engineering workstation   Intel                         Sent 1 program or mode-change operation
+10.10.30.21   PLC                       Schneider Electric BMX P34    Answers Modbus requests on its server port
+                                        2020 3.1
+```
+
+Against it, the attack raises what no rule can, because no rule knows what is
+normal here. The engineering workstation's first ever write is one:
+
+```
+ ▼ MEDIUM    22:13:26  10.10.30.142  Inventory  New asset on the OT network: 10.10.30.142
+             Action: Find out what this device is and who connected it. If nobody can say, isolate its port.
+ ◆ CRITICAL  22:13:41  10.10.30.15 → 10.10.30.21  Modbus  Not in the learned baseline: a write from
+             a source that never wrote - FC6 Write Single Register
+             ATT&CK: T0855 Unauthorized Command Message
+
+Learned baseline: 14 deviations, 5 assets seen
+```
+
+`--hmi` and `--plc` still work, and win over what the file suggests. Learn on
+a capture you believe is clean: the baseline trusts what it sees. Review the
+matrix before you rely on it.
+
 With the optional Rust capture core installed (`pip install ./rust/pyscan_capture`,
 see [Privileges](#privileges)), `--live` captures through libpcap on every OS
 and filters in the kernel. By default only the OT ports reach pyscan:
@@ -250,9 +310,13 @@ The same alert as JSON with ECS field names:
 
 Severity is the same number in both: CRITICAL 10, HIGH 8, MEDIUM 5, INFO 1.
 The signature (`Modbus-T0855-T0836`) is protocol plus techniques, so a
-correlation rule can key on it. Text that came from a device is made inert and
-then escaped for CEF, so a hostile PLC can neither forge a field nor split one
-event into two.
+correlation rule can key on it. A deviation from the learned baseline and an
+inventory change say which they are: in the signature
+(`deviation-Modbus-T0855`, or `asset-Modbus-T0839` for a changed firmware), in
+CEF's `cat` and in the JSON's `pyscan.category`. An inventory change concerns
+one device, so it carries no destination. Text that came from a device is made
+inert and then escaped for CEF, so a hostile PLC can neither forge a field nor
+split one event into two.
 
 > **Only use this on hosts you own or are authorised to test.**
 > `scanme.nmap.org` exists precisely for practice.
@@ -286,13 +350,17 @@ pyscan desktop --browser        # the same console in your default browser
 | Screen | What it is for |
 | --- | --- |
 | Overview | What this computer can capture with, whether Npcap is installed, open alarms, the SIEM link, recent runs |
-| OT monitor | The command centre: replay a capture or watch an interface against a baseline. Alarms are acknowledged, closed and annotated, and an evidence timeline records each step |
+| OT monitor | The command centre: replay a capture or watch an interface against the learned baseline, a declared one, or both. Alarms from the rules, the baseline and the inventory are acknowledged, closed and annotated, filtered by kind, and an evidence timeline records each step. A deviation someone planned is accepted into the baseline from its alarm |
+| Inventory | Every device on the OT network, merged from its own traffic (passive) and from scans and sweeps (active), each fact marked with where it came from. A faceplate per device: its role and the evidence, identity and firmware, MAC and maker, whom it talks to, and its changes |
+| Baseline | The learned communication matrix as a grid of talkers and devices, with each class of operation and the open deviations marked on it. Learn a new version from a capture or from the wire for a set number of minutes, see the suggested roles and every version, and review the deviations |
 | Captures | Open pcap and pcapng files, read them a page at a time with a filter, a packet's fields and its hex, and record live traffic |
 | Scan | One host: technique, ports, pacing, retries and banners, with live progress |
-| Sweep and inventory | A network of up to a /16, with discovery, and the inventory of every device seen by any scan or sweep |
+| Sweep | A network of up to a /16, with discovery. What it finds joins the inventory |
 | SIEM | Forwarding destinations, each with its counters, plus a test event that shows the exact line sent |
-| Lab | The practice capture, replayed into the monitor, in five steps from a clean start to a written report |
+| Lab | Two practice captures of one plant, in six steps: learn the baseline from the normal shift, replay the attack against it, acknowledge or accept, write the report, test the SIEM |
 | Reports | Markdown incident reports written from a monitor run, which you can copy, save or download |
+
+`Alt+1` to `Alt+9`, and `Alt+0` for the tenth, move between them.
 
 The CLI and the two TUIs stay as they are. The console is a third front end on
 the same core, not a replacement.
@@ -347,6 +415,11 @@ HTTP and WebSocket request is checked (`server/security.py`):
   port counts, the most probes it can send, and a caution when it reaches OT
   ports. The `audit` table records what was done, when, from where and on
   which targets.
+- **Changing the baseline is the same.** Learning a version and accepting a
+  deviation need the configure permission. An accept is refused with `428` and
+  the edge it would add until the operator confirms it. It writes a new version
+  and never edits an old one, and the audit records who accepted what.
+  Learning only listens: it sends nothing.
 - **Device text is inert.** Anything that came off the network is rendered with
   `textContent`, never as HTML. The page's Content Security Policy allows no
   inline script or style, and a test fails if a module uses an HTML sink.
@@ -413,6 +486,8 @@ flowchart LR
         MB["modbus.py<br/><i>MBAP framing<br/>function classes</i>"]
         IEC["iec104.py<br/><i>APCI framing<br/>ASDU type ids</i>"]
         S7["s7comm.py<br/><i>TPKT / COTP<br/>job functions</i>"]
+        DNP["dnp3.py<br/><i>link · transport · app<br/>CRC-checked</i>"]
+        ENIP["enip.py<br/><i>encapsulation<br/>CIP services</i>"]
     end
 
     subgraph RED["scanning · 'what is this device?'"]
@@ -421,14 +496,15 @@ flowchart LR
 
     subgraph BLUE["detection · 'who is touching it?'"]
         RULES["ot_detect.py<br/>baseline rules<br/>ATT&amp;CK mapping"]
+        LEARN["inventory.py · learned_baseline.py<br/>who is there, and what is normal"]
     end
 
     MB --> ID
     IEC --> ID
     S7 --> ID
-    MB --> RULES
-    IEC --> RULES
-    S7 --> RULES
+    ENIP --> ID
+    CODECS --> RULES
+    CODECS --> LEARN
 
     style CODECS fill:#1f2937,stroke:#e8b339,color:#e5e7eb
     style RED fill:#1f2937,stroke:#f87171,color:#e5e7eb
@@ -438,7 +514,12 @@ flowchart LR
 `modbus.classify_function(0x05)` returns `WRITE` whether the caller is the
 scanner deciding what is safe to send, or the detector deciding whether to wake
 somebody up. One definition of what a Modbus write is. Fix it once, and both
-products are fixed.
+products are fixed. `ot_operations.py` puts every protocol's requests on one
+scale (read, write, program, mode change, diagnostics), so the inventory and
+the learned baseline reason about a DNP3 Direct Operate and a CIP Write_Tag the
+same way. The S7 SZL record that tells the scanner a module's order number
+tells the passive inventory the same thing when the engineering workstation
+asks for it.
 
 The same holds one layer down: the detection engine reads captures through
 pyscan's own pure `pcap_reader` and `packet.decode`, and the practice capture is
@@ -456,33 +537,35 @@ reverse — so anything on the outer ring is replaceable in isolation.
 
 ```mermaid
 flowchart TB
-    CLI["<b>cli</b> · Typer · the composition root<br/>scan · sweep · sniff · monitor · lab"]
+    CLI["<b>cli</b> · Typer · the composition root<br/>scan · sweep · sniff · monitor · baseline · lab"]
 
     subgraph APP["application · orchestration, no I/O of its own"]
         SCAN["ScanService<br/><i>concurrency · pacing · retries</i>"]
         SWEEP["SweepService<br/><i>discover, then scan</i>"]
         MON["MonitorService<br/><i>frames in, alerts out</i>"]
+        LRN["LearnService<br/><i>frames in, a matrix out</i>"]
     end
 
     subgraph DOMAIN["domain · pure core, no I/O, 95%+ covered"]
         MODELS["<b>models</b> · targets · port_spec · well_known<br/>fingerprint · rate · syn · udp_probes · top_ports"]
-        CODECS["<b>protocol codecs</b><br/>modbus · iec104 · s7comm · packet"]
-        RULES["<b>ot_detect</b> · baseline rules + ATT&amp;CK<br/><b>ot_traffic</b> · synthetic attack scenario"]
+        CODECS["<b>protocol codecs</b><br/>modbus · iec104 · s7comm · dnp3 · enip · packet<br/>ot_ports · ot_operations"]
+        RULES["<b>ot_detect</b> · baseline rules + ATT&amp;CK<br/><b>inventory</b> · <b>learned_baseline</b> · oui<br/><b>ot_traffic</b> · synthetic plant, normal and attacked"]
         PORTS["<b>ports.py</b> — the interfaces<br/>ScanStrategy · HostDiscovery<br/>ResultSink · NetworkSink"]
     end
 
     subgraph ADAPTERS["adapters · every byte of I/O"]
-        STRAT["<b>strategies</b> (registry)<br/>tcp_connect · syn · udp<br/>modbus · iec104 · s7comm"]
+        STRAT["<b>strategies</b> (registry)<br/>tcp_connect · syn · udp<br/>modbus · iec104 · s7comm · enip"]
         DISC["<b>discovery</b><br/>tcp_ping"]
         CAP["<b>capture</b><br/>pcap_reader · pcap_writer<br/>live_capture"]
-        OUT["<b>output</b><br/>table · json · csv · network_*<br/>packet_table · alert_console<br/>incident_report · sniff_tui · monitor_tui"]
+        OUT["<b>output</b><br/>table · json · csv · network_*<br/>packet_table · alert_console · baseline_table<br/>incident_report · siem · sniff_tui · monitor_tui"]
     end
 
-    CLI --> SCAN & SWEEP & MON
+    CLI --> SCAN & SWEEP & MON & LRN
     SWEEP --> SCAN
     SCAN --> PORTS
     SWEEP --> PORTS
     MON --> RULES
+    LRN --> RULES
     RULES --> CODECS
     STRAT -. implements .-> PORTS
     DISC -. implements .-> PORTS
@@ -500,7 +583,8 @@ flowchart TB
 
 The rule that makes it work: **an arrow may never point outward from the domain.**
 `ot_detect.py` imports `modbus.py`; neither has ever heard of a socket. That is
-why 132 lines of detection rules can be tested exhaustively without a PLC.
+why the detection rules, the inventory and the learned baseline can be tested
+exhaustively without a PLC.
 
 The console is a second front end beside `cli`. `server/` calls the same
 services and the same rules the commands call, and adds what a long-running
@@ -551,6 +635,8 @@ flowchart LR
     F2["live interface<br/><i>Rust core (libpcap) · AF_PACKET · scapy</i>"] --> DEC
     DEC["packet.decode<br/><i>pure</i>"] --> PAY["transport payload"]
     PAY --> RULES
+    PAY --> INV["inventory<br/><i>who is there, what they are</i>"]
+    PAY --> WATCH["learned baseline<br/><i>is this pair, this operation, normal?</i>"]
 
     subgraph RULES["ot_detect · pure rules"]
         direction TB
@@ -559,13 +645,23 @@ flowchart LR
     end
 
     RULES --> SEV["severity + ATT&amp;CK + action"]
+    INV --> SEV
+    WATCH --> SEV
     SEV --> O1["console"]
     SEV --> O2["command-centre TUI"]
     SEV --> O3["Markdown incident report"]
 
     style DEC fill:#0f2a16,stroke:#3fb950,color:#e5e7eb
     style RULES fill:#0f2a16,stroke:#3fb950,color:#e5e7eb
+    style INV fill:#0f2a16,stroke:#3fb950,color:#e5e7eb
+    style WATCH fill:#0f2a16,stroke:#3fb950,color:#e5e7eb
 ```
+
+The three run on the same frames, side by side. The rules know what each
+protocol's messages do; the inventory and the baseline know what this site
+looks like. A rule cannot tell that the engineering workstation has never
+written before; the baseline cannot tell that a Cold Restart is dangerous.
+Together they can.
 
 Severity is a function of two things — **what the message does**, and **whether
 the source is the station that is supposed to be doing it**. A `Write Single
@@ -602,11 +698,13 @@ flowchart TB
         PLC["PLC · Modbus 502"]
         RTU["RTU · IEC-104 2404"]
         S7["S7 CPU · 102"]
+        OUT["outstation · DNP3 20000"]
+        CLX["controller · EtherNet/IP 44818"]
     end
 
     ENT --> JUMP --> ENG
     ENG --- SPAN
-    HMI --> PLC & RTU & S7
+    HMI --> PLC & RTU & S7 & OUT & CLX
     SPAN -.mirrors.-> HMI
 
     SWEEP(["<b>pyscan sweep --max-rate 5</b><br/>inventory, from L3"]) -.-> ENG
@@ -627,7 +725,10 @@ during production. `scan` and `sweep` transmit, so they belong at Level 3,
 throttled, against equipment you have written authorisation to touch.
 
 **Baseline first.** The detector is only as good as the answer to "which station
-is the HMI?", and that question is answered by watching, not by scanning.
+is the HMI?", and that question is answered by watching, not by scanning. So
+watch: `pyscan baseline learn` on a capture from the mirror port answers it,
+with the evidence, and the passive inventory names every device on the way
+without sending it a byte.
 
 ---
 
@@ -643,8 +744,53 @@ is the HMI?", and that question is answered by watching, not by scanning.
 | **IEC-104 control command** (C_SC / C_DC / C_SE …) | **CRITICAL** | T0855 | The Industroyer signature |
 | **S7 write / block download / CPU stop** | **CRITICAL** | T0855 · T0843 Program Download · T0858 Change Operating Mode | The logic itself is being changed |
 | IEC-104 STOPDT act | MEDIUM | T0804 Block Reporting Message | Telemetry is being silenced |
+| **DNP3 Write, Operate, Direct Operate** (with or without acknowledgement) | **CRITICAL** | T0855 Unauthorized Command Message | An output was driven or a value written. A Select alone raises nothing: the Operate after it does |
+| **DNP3 Cold or Warm Restart** | **CRITICAL** | T0816 Device Restart/Shutdown | The outstation goes blind while it boots |
+| **DNP3 application control** (Initialize Data or Application, Start, Stop, Enable Unsolicited) | **CRITICAL** | T0858 Change Operating Mode | The outstation's application is being driven |
+| **DNP3 configuration save or activation** | **CRITICAL** | T0843 Program Download | A new configuration takes effect |
+| DNP3 Disable Unsolicited | HIGH | T0804 Block Reporting Message | The outstation stops telling the master what changed |
+| DNP3 Freeze and Clear, Assign Class | HIGH | T0836 Modify Parameter | Counters or reporting classes on the outstation changed |
+| DNP3 file transfer | HIGH | T0867 Lateral Tool Transfer | Configuration or firmware is moving |
+| **CIP Write_Tag**, Read_Modify_Write_Tag, Write_Tag_Fragmented, and Create, Delete, Save, Restore (also inside a Multiple Service Packet or an Unconnected Send) | **CRITICAL** | T0855 Unauthorized Command Message | A controller tag or object was written |
+| **CIP Set_Attribute** (Single, List, All), Set_Member, Apply_Attributes | **CRITICAL** | T0836 Modify Parameter | A device parameter changed |
+| **CIP Reset** | **CRITICAL** | T0816 Device Restart/Shutdown | The device or one of its objects restarts |
+| **CIP Start / Stop** | **CRITICAL** | T0858 Change Operating Mode | The controller's mode is changing |
+| **CIP File object download** (and partial write, clear) | **CRITICAL** | T0843 Program Download | Logic or a file is written to the device |
+| CIP File object upload (and partial read) | HIGH | T0845 Program Upload | The logic is being copied off: the attacker is studying the process |
+| EtherNet/IP ListIdentity from an unknown station | MEDIUM | T0888 Remote System Information Discovery | Enumeration, on the protocol's own discovery service |
 
-Two behaviours are worth spelling out:
+DNP3 is read on TCP and UDP 20000, link, transport and application layer, with
+every CRC checked. EtherNet/IP is read on TCP 44818 and its UDP ListIdentity.
+Cyclic I/O on UDP 2222 raises no rule, since the Forward_Open that sets it up
+does, but the learned baseline still sees a new pair there.
+
+### Against the learned baseline
+
+With `--baseline` (or a learned version in the console), whatever departs from
+the matrix is an alarm too. Each is raised once per run.
+
+| What is seen | Severity | ATT&CK for ICS | The reasoning |
+| --- | --- | --- | --- |
+| A source speaking a protocol to a device it never did | HIGH | T0846 Remote System Discovery | A talker the site never had |
+| **A write from a source that never wrote, to anything** | **CRITICAL** | T0855 Unauthorized Command Message | Nothing it sent while the site was learned changed a value |
+| **A pair's first program transfer or mode change** | **CRITICAL** | T0843 Program Download · T0858 Change Operating Mode | The logic or the mode is being changed by someone who never did |
+| A pair's first write (from a source that has written elsewhere) | HIGH | T0855 Unauthorized Command Message | A known writer reaching a new value |
+| A pair's first diagnostic request | MEDIUM | T0888 Remote System Information Discovery | Enumeration by a known talker |
+
+And from the passive inventory:
+
+| What is seen | Severity | ATT&CK for ICS | The reasoning |
+| --- | --- | --- | --- |
+| A new device on the OT network | MEDIUM once a baseline is learned, INFO before | | Before a baseline exists, every device is new |
+| A device that starts speaking a new protocol | MEDIUM | | Something started it |
+| A different identity at a known address | HIGH | | The device was replaced, or something answers in its place |
+| **A changed firmware version** | HIGH | T0839 Module Firmware | Firmware survives a restart and a program download |
+
+A deviation someone planned is accepted into the baseline: in the console,
+from its alarm, as a new version. Every other open alarm for the same pair and
+operation closes with it.
+
+Two behaviours of the rules are worth spelling out:
 
 * **A write from the HMI is logged at INFO, not suppressed.** It is normal
   operation — but a compromised HMI is a real scenario, and a rule that cannot
@@ -674,36 +820,46 @@ src/pyscan/
 │   ├── packet.py                  Ethernet · VLAN · SLL · IPv4/IPv6 · TCP/UDP/ICMP
 │   ├── modbus.py                  MBAP codec + function classification
 │   ├── iec104.py                  APCI/ASDU codec + type-id classification
-│   ├── s7comm.py                  TPKT/COTP/S7 codec + job classification
+│   ├── s7comm.py                  TPKT/COTP/S7 codec + job classification, SZL identity
+│   ├── dnp3.py                    link/transport/application codec, CRC-checked, + function kinds
+│   ├── enip.py                    encapsulation + CIP services, ListIdentity, nested requests
+│   ├── ot_ports.py                ★ the one OT port map, TCP and UDP
+│   ├── ot_operations.py           every protocol's requests on one scale: read · write · program …
 │   ├── ot_detect.py               ★ the detection rules
-│   └── ot_traffic.py              ★ synthetic attack scenario, byte for byte
+│   ├── inventory.py               ★ the passive inventory: assets, roles, identity, changes
+│   ├── learned_baseline.py        ★ the communication matrix, the watcher, the suggested roles
+│   ├── oui.py                     curated MAC prefixes of ICS vendors (no download)
+│   ├── attack_ics.py              ATT&CK for ICS: techniques, tactics, deviation mapping
+│   └── ot_traffic.py              ★ a synthetic plant, a normal shift and an attack, byte for byte
 ├── application/                orchestration, still no I/O of its own
 │   ├── scan_service.py            single host: concurrency, pacing, retries
 │   ├── sweep_service.py           discovery + per-host scan + inventory
-│   ├── monitor_service.py         ★ frames -> decode -> rules -> alerts
+│   ├── monitor_service.py         ★ frames -> decode -> rules, inventory, baseline -> alerts
+│   ├── learn_service.py           frames -> a learned matrix and the devices seen
 │   └── rate_limiter.py            the async gate around the pure pacer
 ├── adapters/                   every byte of I/O lives here
-│   ├── strategies/                tcp_connect · syn · udp · modbus · iec104 · s7comm
+│   ├── strategies/                tcp_connect · syn · udp · modbus · iec104 · s7comm · enip
 │   ├── discovery/                 tcp_ping
 │   ├── capture/                   pcap_reader (pcap + pcapng) · pcap_writer · live_capture
 │   │                              fast_capture (the Rust core's adapter)
 │   └── output/                    theme (the shared look) · table · json · csv · network_*
-│                                  packet_table · alert_console · incident_report
-│                                  sniff_tui · monitor_tui
+│                                  packet_table · alert_console · baseline_table
+│                                  incident_report · siem · sniff_tui · monitor_tui
 ├── cli/                        main (Typer) · banner
 └── server/                     the console: a second front end over the same core
     ├── config.py                  one instance: mode, data folder, the names it answers to
     ├── security.py                ★ Host, Origin and token, checked on every request
     ├── api.py                     the routes under /api/v1, and the event WebSocket
-    ├── engine.py                  the use cases: runs, alarms, consent plans, the audit
+    ├── engine.py                  the use cases: runs, alarms, learning, consent plans, the audit
     ├── jobs.py · events.py        long work on threads; live updates for each client
-    ├── store.py                   SQLite: runs, alarms, timeline, assets, reports, audit
+    ├── store.py                   SQLite, versioned schema: runs, alarms, timeline, assets and
+    │                              their changes, baseline versions, reports, audit
     ├── captures.py                the captures on file, paged without loading them
     ├── siem_hub.py                SIEM destinations, open for the console's lifetime
     ├── system.py                  what this computer can capture with, Npcap included
     ├── runner.py · desktop.py     uvicorn on a bound socket; the pywebview window
     └── static/                    index.html · console.css · app.js · js/ (api, dom, transmit,
-                                   markdown) · js/screens/ (one module per screen)
+                                   deviations, markdown) · js/screens/ (one module per screen)
 
 packaging/                      pyscan.spec and the entry point frozen into pyscan.exe
 rust/pyscan_capture/            optional capture core, its own wheel: libpcap on a Rust thread
@@ -737,7 +893,10 @@ it is wired in, and which tests prove it.
 
 | Extension | Contract | Add it in | Wire it in | Proven by |
 | --- | --- | --- | --- | --- |
-| Detection rule | `Packet -> list[Alert]`, raised through `Detector._alert` so the counters stay right | a method on `Detector` in `domain/ot_detect.py` | its protocol's branch in `Detector.feed` | `test_ot_detect.py` |
+| Detection rule | `Packet -> list[Alert]`, raised through `Detector._alert` so the counters stay right | a method on `Detector` in `domain/ot_detect.py` | its protocol's branch in `Detector.feed` | `test_ot_detect.py`, `test_ot_detect_dnp3_enip.py` |
+| What a protocol's requests do | `payload -> list[Operation]`, each an `OpClass` (read, write, program, mode change, diagnostics, other) and a name | a decoder in `domain/ot_operations.py` | its entry in `_DECODERS`. The inventory's roles and the learned baseline's matrix then understand the protocol | `test_inventory.py`, `test_learned_baseline.py` |
+| Device identity, read passively | a reply that names its device becomes an `Identity` (vendor, product, firmware, serial, and where it was said) | a branch in `identity_of`, `domain/inventory.py` | none: every run's inventory calls it | `test_inventory.py` |
+| MAC vendor | one `"aa:bb:cc": "Vendor"` entry, from the IEEE registry | `OUI` in `domain/oui.py` | none | `test_inventory.py` |
 | ATT&CK technique | `"T0000 Name"` in `Alert.technique`; several are joined with ` / ` | its tactic in `TECHNIQUE_TACTIC`, `domain/attack_ics.py` | none: the report places it on the kill chain | `test_incident_report.py` |
 | Containment step | technique ids mapped to one checklist line | `_EXTRA_ACTIONS` in `adapters/output/incident_report.py` | none | `test_incident_report.py` |
 | Alert consumer (webhook, ticketing) | iterate `MonitorService.run(source, cancelled)`, which yields `Alert` | `adapters/output/` | the `monitor` command in `cli/main.py` | `test_ot_codecs.py` |
@@ -758,8 +917,8 @@ it is wired in, and which tests prove it.
 | Scan or sweep output (SQLite, SIEM, syslog) | `ResultSink` / `NetworkSink`: `emit(report)` | `adapters/output/` | one `sinks.append(...)` behind a CLI option in `cli/main.py` | `test_adapters.py`, `test_csv_sink.py` |
 | Console view | the renderers in `adapters/output/theme.py`: `data_table`, `heading`, `severity_badge`, `alert_block`, `untrusted` | `adapters/output/` | the command in `cli/main.py` | `test_theme.py` |
 | Textual view | `install_textual_theme(app)` and the shared `TUI_CSS` | `adapters/output/` | the command's `--tui` path | `test_sniff_tui.py`, `test_monitor_tui.py` |
-| Console API route | a method on `Engine` that raises one of `server/errors.py`, and a thin route with a pydantic body that depends on the permission it needs (`Viewer`, `Operator`, `Transmitter`). A route that transmits calls `_require_confirmation` with a plan, and audits what it sent | `server/engine.py`, `server/api.py` | none: `security.Guard` checks every request before it reaches a route | `test_server_api.py`, `test_server_parts.py` |
-| Console screen | an ES module whose default export is `{id, title, mount(root, context)}`. It builds DOM nodes with `h()` from `js/dom.js` and writes device text with `textContent`, never HTML | `server/static/js/screens/` | one entry in `SCREENS` in `screens/index.js` | `test_console_static.py` |
+| Console API route | a method on `Engine` that raises one of `server/errors.py`, and a thin route with a pydantic body that depends on the permission it needs (`Viewer`, `Operator`, `Transmitter`, `Configurer`). A route that transmits, or changes the baseline, raises `ConfirmationRequired` with a plan until the request is confirmed, and audits what it did | `server/engine.py`, `server/api.py` | none: `security.Guard` checks every request before it reaches a route | `test_server_api.py`, `test_server_parts.py` |
+| Console screen | an ES module whose default export is `{id, title, mount(root, context)}`. It builds DOM nodes with `h()` from `js/dom.js` and writes device text with `textContent`, never HTML | `server/static/js/screens/` | one entry in `SCREENS` in `screens/index.js`; its place there is its `Alt` key | `test_console_static.py` |
 
 ### In code
 
@@ -800,32 +959,56 @@ for alert in service.run(open_capture("plant.pcapng")):
 ### Playbook: a new OT protocol, end to end
 
 A protocol is the one extension that touches both products, so it is the one
-with a fixed order. The example is EtherNet/IP on TCP 44818.
+with a fixed order. DNP3 (`dnp3.py`) and EtherNet/IP (`enip.py`) were added
+this way, and are the worked examples; OPC UA on TCP 4840 would follow the same
+steps.
 
-1. **Codec.** Write `domain/enip.py`: framing, plus a classifier that sorts each
-   message by what it does to the plant, the way `modbus.classify_function`
-   does. It takes bytes and returns dataclasses. It never opens a socket.
-2. **Probe.** Write `adapters/strategies/enip.py`, decorated `@register("enip")`.
-   It sends one read-only identity request and returns the answer as the banner.
-   Its docstring opens with a `SAFETY:` paragraph, like the other three OT
-   strategies. Import it in `adapters/strategies/__init__.py`.
-3. **Identify.** Add a signature row in `fingerprint.py` and the service name in
-   `well_known.py`.
-4. **Watch.** Add `OT_PORTS[44818] = "EtherNet/IP"`. That one line also makes the
-   packet table and the sniff view label the protocol. Then write an `_enip` rule
-   method and its branch in `Detector.feed`. The chain ends in `else` (S7comm)
-   today, so a fourth protocol turns that `else` into an explicit `elif`.
-5. **Map.** Give every technique the new rules raise its tactic in
+1. **Codec.** Write `domain/<proto>.py`: framing, plus a classifier that sorts
+   each message by what it does to the plant, the way `modbus.classify_function`
+   does. It takes bytes and returns dataclasses. It never opens a socket. Every
+   length and offset is checked against the bytes actually there: a short,
+   garbled or hostile frame returns nothing, and never raises. Put the frame
+   builders the tests and the lab need in the codec too (`dnp3.build_frame`,
+   `enip.build_list_identity`), so every frame pyscan writes is built from the
+   same field layout it reads.
+2. **Ports.** Add the port to `OT_PORTS` in `domain/ot_ports.py`, and to
+   `OT_UDP_PORTS` if the protocol runs on UDP. Add its name to `OT_PROTOCOLS`,
+   and its scan service name to `SERVICE_PROTOCOLS`. Everything that labels or
+   filters OT traffic reads these: the rules, the inventory, the learned
+   baseline, the packet table and sniff view, the kernel filter, the incident
+   report and the console's scan consent plan. None keeps a copy.
+3. **Probe** (if the protocol has a read-only identity request). Write
+   `adapters/strategies/<proto>.py`, decorated `@register("<proto>")`. It sends
+   that one request and returns the answer as the banner. Its docstring opens
+   with a `SAFETY:` paragraph, like the other OT strategies. Import it in
+   `adapters/strategies/__init__.py`, and add a signature row in
+   `fingerprint.py` and the service name in `well_known.py`.
+4. **Watch.** Write a `_<proto>` rule method on `Detector` and its `elif`
+   branch in `Detector.feed`. Grade each rule with `_severity(src, when_hostile)`:
+   the same message is INFO from the HMI, and a step lower than hostile when no
+   baseline was given.
+5. **Learn.** Add a decoder to `domain/ot_operations.py` that puts each request
+   on the shared scale. That is all the inventory's roles and the learned
+   baseline's matrix need. If the protocol has a reply that names the device,
+   read it in `inventory.identity_of`, so the passive inventory learns
+   identity and firmware without sending a byte.
+6. **Map.** Give every technique the new rules raise its tactic in
    `TECHNIQUE_TACTIC`. Without one, the incident report files it under "Other".
    If a technique needs a specific response, add it to `_EXTRA_ACTIONS`.
-6. **Teach.** Add a row to the command centre's `ATTACK_ROWS` reference card, and
-   to the [Detection rules](#detection-rules) table above.
-7. **Rehearse.** Add frame builders to `domain/ot_traffic.py`, so the rules are
-   tested against real bytes rather than hand-typed hex.
-8. **Prove.** Test the codec on valid, truncated and hostile input. Test the
-   strategy against the local `tcp_server` fixture. Test each rule three ways:
-   from the HMI, from an unknown station, and with no baseline. Those are the
-   three severities a rule can produce.
+7. **Teach.** These still name each protocol, so add it to each: the
+   [Detection rules](#detection-rules) table above, the command centre's
+   `ATTACK_ROWS` reference card and its command hints, the Wireshark display
+   filter in `incident_report.py`, and in the console, the OT monitor's
+   description and the short name the Baseline matrix shows (`SHORT` in
+   `screens/baseline.js`).
+8. **Rehearse.** Give the protocol a part in `domain/ot_traffic.py`: in the
+   normal shift if the plant uses it, and in the attack. The lab and every
+   end-to-end test then run it.
+9. **Prove.** Test the codec on valid, truncated and corrupted frames, and on
+   random bytes. Test the strategy against the local `tcp_server` fixture. Test
+   each rule three ways: from the HMI, from an unknown station, and with no
+   baseline. Those are the three severities a rule can produce. Test that the
+   learned baseline raises a first write in the new protocol.
 
 ### Requirements for every extension
 
@@ -858,8 +1041,10 @@ names included. Code that lives outside it should build only on the names the
 tests pin:
 
 - the protocols in `domain/ports.py`, and `register`, `get_strategy` and `available`;
-- `Alert`, `Severity`, `Baseline` and `Detector.feed`;
-- `MonitorService.run(source, cancelled)`;
+- `Alert` (with its `category` and `key`), `Severity`, `Baseline` and `Detector.feed`;
+- `MonitorService.run(source, cancelled)` and `LearnService.run(source, cancelled)`;
+- the baseline file `pyscan baseline learn` writes: `Matrix.to_json()` plus an
+  `assets` key, read back by `Matrix.from_json` and `known_from_json`;
 - the frame stream: `(ts, linktype, bytes)` items, with `None` heartbeats from live sources;
 - the `theme` renderers, and `safe_text` / `safe_cell`.
 
@@ -875,8 +1060,8 @@ Every push and pull request runs the full set:
 | --- | --- | --- |
 | Lint | ruff (`E,F,I,UP,B,SIM,C4`) | style, bug patterns, modern idiom |
 | Types | **mypy `--strict`** | the whole `src/` tree, no escapes |
-| Tests | pytest · cargo test | **483 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13; 36 Rust tests for the capture core |
-| Coverage | pytest-cov | **92%**, gated — the build fails below 85% |
+| Tests | pytest · cargo test | **663 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13; 36 Rust tests for the capture core |
+| Coverage | pytest-cov | **93%**, gated — the build fails below 85% |
 | Static analysis | bandit | insecure API use |
 | Semantic analysis | CodeQL | injection and taint flow, weekly as well as per-push |
 | Dependencies | pip-audit | known CVEs |

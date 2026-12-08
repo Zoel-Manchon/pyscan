@@ -73,7 +73,7 @@ def test_the_header_counts_priorities_and_the_alert_window():
     detector, timeline = lab_run(full_baseline())
     report = build_report(detector, timeline, now=NOW)
     assert f"{detector.severity_counts[Severity.CRITICAL]} CRITICAL" in report
-    assert "Alert window: 22:13:26 to 22:13:34 UTC." in report
+    assert "Alert window: 22:13:26 to 22:13:41 UTC." in report
 
 
 def test_without_a_baseline_nobody_is_called_hostile():

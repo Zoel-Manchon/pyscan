@@ -6,7 +6,10 @@ What the console keeps between launches:
   with its parameters, its outcome and a summary;
 - alerts, with an alarm lifecycle (new, acknowledged, closed) and notes;
 - the timeline: notes and events an analyst wants in the report;
-- scan results and the assets they and the monitor have seen;
+- scan results and the assets they and the monitor have seen, each field
+  marked with where it came from: the passive inventory or an active scan;
+- the changes the passive inventory noticed in those assets;
+- learned baselines, one row per version: a version is never edited;
 - the captures on file, and the incident reports written from runs;
 - an audit table: who did what to which targets, and when;
 - settings: the baseline and the SIEM destinations.
@@ -49,6 +52,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from pyscan.domain.inventory import stronger_role
 from pyscan.domain.ot_detect import Alert
 
 Row = dict[str, Any]
@@ -169,6 +173,42 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )""",
         "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     ),
+    (  # 2: the passive inventory, its changes, and learned baselines
+        "ALTER TABLE alerts ADD COLUMN category TEXT NOT NULL DEFAULT 'rule'",
+        "ALTER TABLE alerts ADD COLUMN alert_key TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE assets ADD COLUMN mac TEXT",
+        "ALTER TABLE assets ADD COLUMN vendor TEXT",
+        "ALTER TABLE assets ADD COLUMN role TEXT",
+        "ALTER TABLE assets ADD COLUMN role_evidence TEXT",
+        "ALTER TABLE assets ADD COLUMN peers TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE assets ADD COLUMN identity TEXT",
+        "ALTER TABLE assets ADD COLUMN sources TEXT NOT NULL DEFAULT '{}'",
+        """CREATE TABLE asset_changes (
+            id {pk},
+            site TEXT NOT NULL,
+            run_id INTEGER REFERENCES runs (id),
+            address TEXT NOT NULL,
+            ts REAL NOT NULL,
+            kind TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            protocol TEXT,
+            old_value TEXT,
+            new_value TEXT
+        )""",
+        "CREATE INDEX asset_changes_address ON asset_changes (site, address)",
+        """CREATE TABLE baselines (
+            id {pk},
+            site TEXT NOT NULL,
+            version INTEGER NOT NULL,
+            created_at REAL NOT NULL,
+            author TEXT NOT NULL,
+            origin TEXT NOT NULL,
+            note TEXT NOT NULL,
+            edges INTEGER NOT NULL,
+            matrix TEXT NOT NULL,
+            UNIQUE (site, version)
+        )""",
+    ),
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -211,6 +251,25 @@ class Actor:
 
 
 SYSTEM = Actor("pyscan", "local")
+
+ACTIVE_SOURCES = frozenset({"scan", "sweep"})
+MAX_PEERS = 64
+
+
+@dataclass(frozen=True, slots=True)
+class PassiveAsset:
+    """What the passive inventory hands the store about one address."""
+
+    address: str
+    first_seen: float
+    last_seen: float
+    protocols: frozenset[str]
+    peers: frozenset[str]
+    role: str
+    role_evidence: str
+    mac: str | None = None
+    vendor: str | None = None
+    identity: dict[str, Any] | None = None
 
 
 def _dumps(value: Any) -> str:
@@ -382,18 +441,20 @@ class Store:
             for alert in alerts:
                 row = db.execute(
                     "INSERT INTO alerts (run_id, site, sensor, ts, received_at, severity, src, dst, protocol, "
-                    "summary, technique, action, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                    "RETURNING *",
+                    "summary, technique, action, state, category, alert_key) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
                     (run_id, self.site, self.sensor, alert.ts, now, alert.severity.value, alert.src, alert.dst,
-                     alert.protocol, alert.summary, alert.technique, alert.action, AlertState.NEW.value),
+                     alert.protocol, alert.summary, alert.technique, alert.action, AlertState.NEW.value,
+                     alert.category, _dumps(list(alert.key))),
                 ).fetchone()
-                added.append(dict(row))
+                added.append(_alert(dict(row)))
         return added
 
     def alert(self, alert_id: int) -> Row | None:
         row = self._one("SELECT * FROM alerts WHERE id = ?", (alert_id,))
         if row is None:
             return None
+        row = _alert(row)
         row["notes"] = self._all(
             "SELECT * FROM alert_notes WHERE alert_id = ? ORDER BY id", (alert_id,)
         )
@@ -406,19 +467,22 @@ class Store:
         severity: str | None = None,
         run_id: int | None = None,
         before: int | None = None,
+        category: str | None = None,
         limit: int = 200,
     ) -> list[Row]:
         """Newest first. `before` pages back by id, so a page never shifts as alerts arrive."""
         wanted = [s for s in states if s in _STATES] or list(_STATES)
         # Three slots, one per state; a shorter list repeats its last state.
         slots = (wanted + [wanted[-1]] * 3)[:3]
-        return self._all(
+        rows = self._all(
             "SELECT a.*, (SELECT COUNT(*) FROM alert_notes n WHERE n.alert_id = a.id) AS note_count "
             "FROM alerts a WHERE a.state IN (?, ?, ?) "
             "AND (? IS NULL OR a.severity = ?) AND (? IS NULL OR a.run_id = ?) AND (? IS NULL OR a.id < ?) "
+            "AND (? IS NULL OR a.category = ?) "
             "ORDER BY a.id DESC LIMIT ?",
-            (*slots, severity, severity, run_id, run_id, before, before, limit),
+            (*slots, severity, severity, run_id, run_id, before, before, category, category, limit),
         )
+        return [_alert(row) for row in rows]
 
     def alert_counts(self) -> dict[str, dict[str, int]]:
         """Alerts by state, then by severity: what the annunciator shows."""
@@ -428,7 +492,8 @@ class Store:
         return counts
 
     def newest_alert(self, state: str) -> Row | None:
-        return self._one("SELECT * FROM alerts WHERE state = ? ORDER BY id DESC LIMIT 1", (state,))
+        row = self._one("SELECT * FROM alerts WHERE state = ? ORDER BY id DESC LIMIT 1", (state,))
+        return _alert(row) if row is not None else None
 
     def set_alert_state(self, alert_ids: Sequence[int], state: AlertState, actor: Actor) -> list[int]:
         """Move the alerts that may make this move; return the ids that moved."""
@@ -460,6 +525,15 @@ class Store:
         rows = self._all(
             "SELECT id FROM alerts WHERE state = ? AND (? IS NULL OR severity = ?) ORDER BY id LIMIT ?",
             (AlertState.NEW.value, severity, severity, limit),
+        )
+        return [int(row["id"]) for row in rows]
+
+    def open_deviations_like(self, alert_id: int, limit: int = 10_000) -> list[int]:
+        """The deviations not yet closed that name the same pair and operation as this one, itself included."""
+        rows = self._all(
+            "SELECT id FROM alerts WHERE category = 'deviation' AND state != ? AND alert_key = "
+            "(SELECT alert_key FROM alerts WHERE id = ?) ORDER BY id LIMIT ?",
+            (AlertState.CLOSED.value, alert_id, limit),
         )
         return [int(row["id"]) for row in rows]
 
@@ -501,7 +575,8 @@ class Store:
 
     def run_alerts(self, run_id: int, limit: int) -> list[Row]:
         """A run's alerts in the order they were raised, for its report."""
-        return self._all("SELECT * FROM alerts WHERE run_id = ? ORDER BY id LIMIT ?", (run_id, limit))
+        return [_alert(row) for row in self._all("SELECT * FROM alerts WHERE run_id = ? ORDER BY id LIMIT ?",
+                                                 (run_id, limit))]
 
     def run_timeline(self, run_id: int) -> list[Row]:
         return self._all("SELECT * FROM timeline WHERE run_id = ? ORDER BY id", (run_id,))
@@ -538,8 +613,16 @@ class Store:
         protocols: Iterable[str] = (),
         when: float | None = None,
     ) -> None:
-        """Record that an address was seen, merging what is known about it."""
+        """Record that an address was seen, merging what is known about it.
+
+        A scan or a sweep is an active source; anything else is passive. Each
+        field remembers which kinds of source filled it.
+        """
         now = when if when is not None else time.time()
+        open_ports, protocols = list(open_ports), list(protocols)
+        source = "active" if seen_by in ACTIVE_SOURCES else "passive"
+        filled = [name for name, value in (("open_ports", open_ports), ("services", services),
+                                           ("protocols", protocols)) if value]
         with self._tx() as db:
             row = db.execute(
                 "SELECT * FROM assets WHERE site = ? AND address = ?", (self.site, address)
@@ -547,15 +630,16 @@ class Store:
             if row is None:
                 db.execute(
                     "INSERT INTO assets (site, address, first_seen, last_seen, seen_by, open_ports, services, "
-                    "protocols) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "protocols, sources) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (self.site, address, now, now, _dumps(sorted({seen_by})), _dumps(sorted(set(open_ports))),
-                     _dumps(services or {}), _dumps(sorted(set(protocols)))),
+                     _dumps(services or {}), _dumps(sorted(set(protocols))),
+                     _dumps(_merge_sources({}, filled, source))),
                 )
                 return
             merged_services = {**_loads(row["services"]), **(services or {})}
             db.execute(
                 "UPDATE assets SET first_seen = ?, last_seen = ?, seen_by = ?, open_ports = ?, services = ?, "
-                "protocols = ? WHERE id = ?",
+                "protocols = ?, sources = ? WHERE id = ?",
                 (
                     min(row["first_seen"], now),
                     max(row["last_seen"], now),
@@ -563,16 +647,115 @@ class Store:
                     _dumps(sorted({*_loads(row["open_ports"]), *open_ports})),
                     _dumps(merged_services),
                     _dumps(sorted({*_loads(row["protocols"]), *protocols})),
+                    _dumps(_merge_sources(_loads(row["sources"]) or {}, filled, source)),
                     row["id"],
                 ),
             )
 
+    def see_passive(self, asset: PassiveAsset) -> None:
+        """Merge what the passive inventory learned about one address."""
+        fields = ["protocols", "peers", "role"]
+        if asset.mac:
+            fields += ["mac", "vendor"] if asset.vendor else ["mac"]
+        if asset.identity:
+            fields.append("identity")
+        with self._tx() as db:
+            row = db.execute(
+                "SELECT * FROM assets WHERE site = ? AND address = ?", (self.site, asset.address)
+            ).fetchone()
+            if row is None:
+                db.execute(
+                    "INSERT INTO assets (site, address, first_seen, last_seen, seen_by, open_ports, services, "
+                    "protocols, mac, vendor, role, role_evidence, peers, identity, sources) "
+                    "VALUES (?, ?, ?, ?, ?, '[]', '{}', ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (self.site, asset.address, asset.first_seen, asset.last_seen, _dumps(["monitor"]),
+                     _dumps(sorted(asset.protocols)), asset.mac, asset.vendor, asset.role, asset.role_evidence,
+                     _dumps(sorted(asset.peers)[:MAX_PEERS]), _dumps(asset.identity) if asset.identity else None,
+                     _dumps(_merge_sources({}, fields, "passive"))),
+                )
+                return
+            peers = sorted({*_loads(row["peers"]), *asset.peers})[:MAX_PEERS]
+            role, evidence = stronger_role((row["role"], row["role_evidence"]), (asset.role, asset.role_evidence))
+            db.execute(
+                "UPDATE assets SET first_seen = ?, last_seen = ?, seen_by = ?, protocols = ?, mac = ?, vendor = ?, "
+                "role = ?, role_evidence = ?, peers = ?, identity = ?, sources = ? WHERE id = ?",
+                (
+                    min(row["first_seen"], asset.first_seen),
+                    max(row["last_seen"], asset.last_seen),
+                    _dumps(sorted({*_loads(row["seen_by"]), "monitor"})),
+                    _dumps(sorted({*_loads(row["protocols"]), *asset.protocols})),
+                    asset.mac or row["mac"],
+                    asset.vendor if asset.mac else row["vendor"],
+                    role,
+                    evidence,
+                    _dumps(peers),
+                    _dumps(asset.identity) if asset.identity else row["identity"],
+                    _dumps(_merge_sources(_loads(row["sources"]) or {}, fields, "passive")),
+                    row["id"],
+                ),
+            )
+
+    def known_assets(self, limit: int = 5000) -> dict[str, Row]:
+        """Each address's protocols and identity: what the next run measures changes against."""
+        rows = self._all(
+            "SELECT address, protocols, identity FROM assets WHERE site = ? ORDER BY id LIMIT ?", (self.site, limit)
+        )
+        return {row["address"]: {"protocols": _loads(row["protocols"]) or [], "identity": _loads(row["identity"])}
+                for row in rows}
+
+    def add_asset_changes(self, run_id: int | None, changes: Iterable[Row]) -> None:
+        with self._tx() as db:
+            for change in changes:
+                db.execute(
+                    "INSERT INTO asset_changes (site, run_id, address, ts, kind, summary, protocol, old_value, "
+                    "new_value) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (self.site, run_id, change["address"], change["ts"], change["kind"], change["summary"],
+                     change.get("protocol"), change.get("old_value"), change.get("new_value")),
+                )
+
+    def asset_changes(self, address: str | None = None, limit: int = 200) -> list[Row]:
+        return self._all(
+            "SELECT * FROM asset_changes WHERE site = ? AND (? IS NULL OR address = ?) ORDER BY id DESC LIMIT ?",
+            (self.site, address, address, limit),
+        )
+
     def assets(self, limit: int = 5000) -> list[Row]:
         rows = self._all("SELECT * FROM assets WHERE site = ? ORDER BY address LIMIT ?", (self.site, limit))
         for row in rows:
-            for key in ("seen_by", "open_ports", "services", "protocols"):
+            for key in ("seen_by", "open_ports", "services", "protocols", "peers", "identity", "sources"):
                 row[key] = _loads(row[key])
         return rows
+
+    # -- learned baselines --------------------------------------------------
+    def add_baseline(self, actor: Actor, origin: str, note: str, matrix: dict[str, Any]) -> Row:
+        """Store a new version. Versions count up per site and are never rewritten."""
+        with self._tx() as db:
+            current = db.execute("SELECT MAX(version) FROM baselines WHERE site = ?", (self.site,)).fetchone()[0]
+            row = db.execute(
+                "INSERT INTO baselines (site, version, created_at, author, origin, note, edges, matrix) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, site, version, created_at, author, origin, note, edges",
+                (self.site, (current or 0) + 1, time.time(), actor.principal, origin, note,
+                 len(matrix.get("edges") or ()), _dumps(matrix)),
+            ).fetchone()
+        return dict(row)
+
+    def baselines(self, limit: int = 50) -> list[Row]:
+        """The versions, newest first, without their matrices."""
+        return self._all(
+            "SELECT id, site, version, created_at, author, origin, note, edges FROM baselines WHERE site = ? "
+            "ORDER BY version DESC LIMIT ?",
+            (self.site, limit),
+        )
+
+    def baseline_version(self, version: int | None = None) -> Row | None:
+        """One version with its matrix; the newest when `version` is None."""
+        row = self._one(
+            "SELECT * FROM baselines WHERE site = ? AND (? IS NULL OR version = ?) ORDER BY version DESC LIMIT 1",
+            (self.site, version, version),
+        )
+        if row is not None:
+            row["matrix"] = _loads(row["matrix"])
+        return row
 
     # -- captures -----------------------------------------------------------
     def add_capture(
@@ -622,6 +805,18 @@ class Store:
             "WHERE site = ? ORDER BY id DESC LIMIT ?",
             (self.site, limit),
         )
+
+
+def _alert(row: Row) -> Row:
+    row["key"] = _loads(row.pop("alert_key", None)) or []
+    return row
+
+
+def _merge_sources(sources: dict[str, list[str]], fields: Iterable[str], source: str) -> dict[str, list[str]]:
+    merged = {name: list(kinds) for name, kinds in sources.items()}
+    for name in fields:
+        merged[name] = sorted({*merged.get(name, []), source})
+    return merged
 
 
 def _run(row: Row) -> Row:

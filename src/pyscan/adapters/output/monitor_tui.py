@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -70,6 +70,8 @@ from pyscan.adapters.output.siem import (
     send_test,
 )
 from pyscan.application.monitor_service import MonitorService
+from pyscan.domain.inventory import Inventory, Known
+from pyscan.domain.learned_baseline import Matrix, Watcher
 from pyscan.domain.ot_detect import Alert, Baseline, Detector, Severity
 
 Frame = tuple[float, int, bytes]
@@ -108,7 +110,7 @@ TSHARK_ROWS: Rows = [
 
 ATTACK_ROWS = [
     ("Scanning or recon",
-     "SYN to OT ports, or FC43 / C_IC(100) enumeration",
+     "SYN to OT ports, FC43 / C_IC(100), or CIP ListIdentity",
      "Mark the source. This is the prelude: watch it"),
     ("Modbus write",
      "A source that is not the HMI sends FC 5/6/15/16",
@@ -119,6 +121,12 @@ ATTACK_ROWS = [
     ("Silencing telemetry",
      "Unexpected STOPDT, or alarm suppression",
      "It accompanies a command. Never trust an all-green HMI"),
+    ("DNP3 control or restart",
+     "Operate / Direct Operate, Cold or Warm Restart, Disable Unsolicited",
+     "Confirm what moved with operations. Isolate the source"),
+    ("CIP write, reset or mode change",
+     "Write_Tag, Set_Attribute, Reset, Stop, or a File object download",
+     "Logic or parameters are changing. Isolate; preserve evidence"),
     ("S7 program or CPU stop",
      "S7 job: PLC stop, or block download",
      "Logic is being rewritten. Isolate; preserve evidence"),
@@ -153,7 +161,7 @@ DO_ROWS: Rows = [
 FIRST_30_MINUTES = [
     "Start the capture and never stop it. It is your evidence.",
     "Baseline: Statistics > Conversations, then Endpoints.",
-    "Find the OT traffic: tcp.port==502 || tcp.port==2404 || tcp.port==102",
+    "Find the OT traffic: modbus || iec60870_104 || s7comm || dnp3 || enip || cip",
     "Identify the legitimate HMI: the station that reads the PLC.",
     "Apply the rule: any other source that writes to the PLC is an alert.",
     "Put that HMI and PLC into the Monitor tab and start watching.",
@@ -165,6 +173,8 @@ PYSCAN_ROWS: Rows = [
     ("pyscan scan <ip> -p 502 --type modbus --max-rate 5", "Modbus identification, gently"),
     ("pyscan scan <ip> -p 2404 --type iec104", "IEC-104 liveness"),
     ("pyscan scan <ip> -p 102 --type s7comm", "S7comm identification"),
+    ("pyscan scan <ip> -p 44818 --type enip", "EtherNet/IP ListIdentity"),
+    ("pyscan baseline learn normal.pcap", "Learn who talks to whom, then watch for deviations"),
     ("pyscan sniff capture.pcapng --tui", "Review a capture"),
     ("sudo pyscan sniff --live --iface eth0 --tui", "Live packet view"),
     ("sudo pyscan monitor --live --iface eth0 --tui", "This console, live"),
@@ -430,9 +440,15 @@ class MonitorApp(App[None]):
         source: FrameSource | None = None,
         forwarder: SiemForwarder | None = None,
         siem_format: Format = Format.CEF,
+        learned: Matrix | None = None,
+        known: Mapping[str, Known] | None = None,
     ) -> None:
         super().__init__()
         self._baseline = baseline
+        # A learned baseline: each run gets its own watcher and inventory, so
+        # a deviation is raised once per run, not once per session.
+        self._learned = learned
+        self._known = dict(known or {})
         self._capture = capture
         self._iface = iface or "eth0"
         self._iface_label = iface or "every interface"
@@ -562,7 +578,7 @@ class MonitorApp(App[None]):
         self._counts[alert.severity] += 1
         self.add_event(
             alert.severity.value,
-            f"{alert.protocol} {alert.src} -> {alert.dst}: {alert.summary}",
+            f"{alert.protocol} {theme.route(alert)}: {alert.summary}",
             when=theme.clock(alert.ts) if alert.ts else None,
         )
         self._refresh_panel()
@@ -610,7 +626,9 @@ class MonitorApp(App[None]):
             self.query_one("#hmi", Input).value,
             self.query_one("#plcs", Input).value,
         )
-        self._service = MonitorService(Detector(baseline=baseline))
+        watcher = Watcher(self._learned) if self._learned is not None else None
+        inventory = Inventory(known=self._known) if self._learned is not None else None
+        self._service = MonitorService(Detector(baseline=baseline), inventory=inventory, watcher=watcher)
         return self._service
 
     def _start(self, source: FrameSource, state: str) -> None:
@@ -830,7 +848,16 @@ def run_monitor_tui(
     source: FrameSource | None = None,
     forwarder: SiemForwarder | None = None,
     siem_format: Format = Format.CEF,
+    learned: Matrix | None = None,
+    known: Mapping[str, Known] | None = None,
 ) -> None:
     MonitorApp(
-        baseline, capture=capture, iface=iface, source=source, forwarder=forwarder, siem_format=siem_format
+        baseline,
+        capture=capture,
+        iface=iface,
+        source=source,
+        forwarder=forwarder,
+        siem_format=siem_format,
+        learned=learned,
+        known=known,
     ).run()

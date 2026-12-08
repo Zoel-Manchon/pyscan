@@ -29,12 +29,22 @@ from pyscan.domain.packet import LINKTYPE_ETHERNET  # noqa: E402
 from pyscan.server import config as config_module  # noqa: E402
 from pyscan.server import desktop, runner, system  # noqa: E402
 from pyscan.server import engine as engine_module  # noqa: E402
+from pyscan.server import store as store_module  # noqa: E402
 from pyscan.server.config import Mode, ServerConfig, is_every_address, is_loopback  # noqa: E402
 from pyscan.server.engine import Engine  # noqa: E402
 from pyscan.server.errors import EngineError  # noqa: E402
 from pyscan.server.events import EventBus  # noqa: E402
 from pyscan.server.jobs import Job, JobError, JobManager  # noqa: E402
-from pyscan.server.store import SCHEMA_VERSION, SYSTEM, Actor, AlertState, RunStatus, Store, StoreError  # noqa: E402
+from pyscan.server.store import (  # noqa: E402
+    SCHEMA_VERSION,
+    SYSTEM,
+    Actor,
+    AlertState,
+    PassiveAsset,
+    RunStatus,
+    Store,
+    StoreError,
+)
 
 ACTOR = Actor("tester", "127.0.0.1")
 
@@ -177,6 +187,125 @@ def test_an_asset_seen_twice_is_merged(tmp_path: Path) -> None:
         assert asset["seen_by"] == ["monitor", "scan"]
         assert asset["open_ports"] == [502] and asset["services"] == {"502": "modbus"}
         assert asset["first_seen"] == 1.0
+    finally:
+        store.close()
+
+
+def test_a_schema_1_database_is_brought_up_to_date(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "pyscan.db"
+    monkeypatch.setattr(store_module, "SCHEMA_VERSION", 1)
+    Store(path).close()
+    db = sqlite3.connect(path)
+    try:
+        db.execute(
+            "INSERT INTO alerts (site, sensor, ts, received_at, severity, src, dst, protocol, summary, technique, "
+            "action, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("local", "local", 1.0, 1.0, "HIGH", "10.0.0.66", "10.0.0.2", "Modbus", "Write", "T0855", "Isolate", "new"),
+        )
+        db.execute(
+            "INSERT INTO assets (site, address, first_seen, last_seen, seen_by, open_ports, services, protocols) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("local", "10.0.0.5", 1.0, 1.0, '["scan"]', "[502]", "{}", '["modbus"]'),
+        )
+        db.commit()
+    finally:
+        db.close()
+    monkeypatch.undo()
+
+    store = Store(path)
+    try:
+        assert store.schema_version == SCHEMA_VERSION == 2
+        (old,) = store.alerts()
+        assert (old["category"], old["key"], old["summary"]) == ("rule", [], "Write")
+        (asset,) = store.assets()
+        assert asset["open_ports"] == [502] and asset["peers"] == [] and asset["sources"] == {}
+        assert asset["identity"] is None and asset["role"] is None
+        assert store.baselines() == [] and store.asset_changes() == [] and store.baseline_version() is None
+    finally:
+        store.close()
+
+
+def test_alerts_keep_their_category_and_key(tmp_path: Path) -> None:
+    store = Store(tmp_path / "db")
+    try:
+        deviation = Alert(2.0, Severity.CRITICAL, "10.0.0.7", "10.0.0.2", "Modbus", "First write", "T0855",
+                          "Check", category="deviation", key=("10.0.0.7", "10.0.0.2", "Modbus", "write"))
+        rule, added = store.add_alerts(None, [alert(), deviation])
+        assert rule["category"] == "rule" and rule["key"] == []
+        assert added["key"] == ["10.0.0.7", "10.0.0.2", "Modbus", "write"]
+        assert [row["id"] for row in store.alerts(category="deviation")] == [added["id"]]
+        assert store.alert(added["id"])["category"] == "deviation"
+    finally:
+        store.close()
+
+
+def test_passive_and_active_sightings_keep_their_sources(tmp_path: Path) -> None:
+    store = Store(tmp_path / "db")
+    identity = {"vendor": "Schneider Electric", "product": "BMX P34 2020", "firmware": "3.1", "serial": None,
+                "source": "Modbus device identification"}
+    try:
+        store.see_asset("10.0.0.5", "scan", open_ports=[502], services={"502": "modbus"}, protocols=["Modbus"],
+                        when=3.0)
+        store.see_passive(PassiveAsset("10.0.0.5", 5.0, 9.0, frozenset({"Modbus", "S7comm"}),
+                                       frozenset({"10.0.0.1"}), "PLC", "serves Modbus", mac="00:80:f4:01:02:03",
+                                       vendor="Schneider Electric", identity=identity))
+        # A later sighting without a MAC or an identity keeps the ones on file.
+        store.see_passive(PassiveAsset("10.0.0.5", 2.0, 12.0, frozenset({"Modbus"}), frozenset({"10.0.0.2"}),
+                                       "PLC", "serves Modbus"))
+        peers = frozenset(f"10.1.0.{n}" for n in range(100))
+        store.see_passive(PassiveAsset("10.0.0.9", 4.0, 4.0, frozenset({"DNP3"}), peers, "HMI", "reads"))
+
+        merged, passive = store.assets()
+        assert merged["seen_by"] == ["monitor", "scan"]
+        assert (merged["first_seen"], merged["last_seen"]) == (2.0, 12.0)
+        assert merged["protocols"] == ["Modbus", "S7comm"] and merged["peers"] == ["10.0.0.1", "10.0.0.2"]
+        assert (merged["mac"], merged["vendor"]) == ("00:80:f4:01:02:03", "Schneider Electric")
+        assert merged["identity"] == identity and merged["role"] == "PLC"
+        assert merged["sources"]["protocols"] == ["active", "passive"]
+        assert merged["sources"]["open_ports"] == ["active"]
+        assert merged["sources"]["identity"] == ["passive"] and merged["sources"]["mac"] == ["passive"]
+
+        assert passive["seen_by"] == ["monitor"] and passive["open_ports"] == []
+        assert len(passive["peers"]) == store_module.MAX_PEERS
+        assert "mac" not in passive["sources"]
+
+        # A later run in which a station only wrote keeps what an earlier one showed it to be.
+        store.see_passive(PassiveAsset("10.0.0.7", 1.0, 1.0, frozenset({"Modbus"}), frozenset({"10.0.0.5"}),
+                                       "Engineering workstation", "programs"))
+        store.see_passive(PassiveAsset("10.0.0.7", 8.0, 8.0, frozenset({"Modbus"}), frozenset({"10.0.0.5"}),
+                                       "Unknown", "writes"))
+        ews = next(row for row in store.assets() if row["address"] == "10.0.0.7")
+        assert (ews["role"], ews["role_evidence"]) == ("Engineering workstation", "programs")
+
+        known = store.known_assets()
+        assert known["10.0.0.5"] == {"protocols": ["Modbus", "S7comm"], "identity": identity}
+        assert known["10.0.0.9"]["identity"] is None
+    finally:
+        store.close()
+
+
+def test_asset_changes_and_baseline_versions_are_kept(tmp_path: Path) -> None:
+    store = Store(tmp_path / "db")
+    try:
+        store.add_asset_changes(None, [
+            {"address": "10.0.0.5", "ts": 1.0, "kind": "firmware changed", "summary": "Firmware changed",
+             "protocol": "S7comm", "old_value": "V3.1", "new_value": "V3.2"},
+            {"address": "10.0.0.6", "ts": 2.0, "kind": "new asset", "summary": "New device"},
+        ])
+        assert [row["address"] for row in store.asset_changes()] == ["10.0.0.6", "10.0.0.5"]
+        (firmware,) = store.asset_changes("10.0.0.5")
+        assert (firmware["old_value"], firmware["new_value"]) == ("V3.1", "V3.2")
+        assert store.asset_changes(limit=1)[0]["protocol"] is None
+
+        first = store.add_baseline(ACTOR, "capture lab", "Normal shift", {"edges": [1, 2]})
+        second = store.add_baseline(ACTOR, "accepted alert 4", "", {"edges": [1, 2, 3]})
+        assert (first["version"], second["version"]) == (1, 2)
+        assert (first["edges"], second["edges"], first["author"]) == (2, 3, "tester")
+        assert [row["version"] for row in store.baselines()] == [2, 1]
+        assert "matrix" not in store.baselines()[0]
+        assert store.baseline_version()["matrix"] == {"edges": [1, 2, 3]}
+        assert store.baseline_version(1)["note"] == "Normal shift"
+        assert store.baseline_version(9) is None
     finally:
         store.close()
 
@@ -338,6 +467,29 @@ def test_watching_an_interface_raises_alerts_until_stopped(live_engine: Engine) 
     assert live_engine.store.audit_log()[-1]["action"] in ("capture.live", "baseline.set")
     report = live_engine.write_report(run["id"], ACTOR)
     assert ot_traffic.ATTACKER in report["body"]
+
+
+def test_learning_from_the_wire_keeps_to_its_window(live_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(engine_module, "LEARN_SECONDS", (1, 60))
+    with pytest.raises(EngineError, match="Learn from the wire"):
+        live_engine.start_learning(None, "eth9", None, "auto", 61, "", ACTOR)
+
+    stopped = live_engine.start_learning(None, "eth9", None, "auto", 60, "", ACTOR)
+    time.sleep(0.2)
+    assert live_engine.cancel(stopped["id"], ACTOR)
+    cancelled = wait_done(live_engine, stopped["id"])
+    assert cancelled["status"] == "cancelled" and cancelled["summary"]["version"] is None
+    assert live_engine.store.baseline_version() is None
+
+    run = live_engine.start_learning(None, "eth9", None, "auto", 1, "Night shift", ACTOR)
+    finished = wait_done(live_engine, run["id"])
+    assert finished["status"] == "done" and finished["summary"]["version"] == 1
+    assert finished["summary"]["frames"] == len(ot_traffic.build_frames())
+    assert all(source.closed for source in live_engine.sources)  # type: ignore[attr-defined]
+    actions = {entry["action"] for entry in live_engine.store.audit_log()}
+    assert {"capture.live", "baseline.learn.start", "baseline.learn"} <= actions
+    current = live_engine.learned()["current"]
+    assert current["origin"] == "1 s on eth9" and current["note"] == "Night shift"
 
 
 def test_a_live_capture_that_cannot_open_fails_early(live_engine: Engine) -> None:

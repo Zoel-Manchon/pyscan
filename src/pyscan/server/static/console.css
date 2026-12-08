@@ -267,6 +267,7 @@ button, .button {
 }
 button:hover:not(:disabled) { background: var(--line); }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
+button[aria-disabled="true"] { opacity: 0.45; cursor: progress; }
 button.primary { background: var(--signal); border-color: var(--signal); color: #14202B; }
 button.primary:hover:not(:disabled) { background: #85B7E5; }
 button.quiet { background: transparent; border-color: transparent; color: var(--signal); padding: 0 6px; }
@@ -460,6 +461,79 @@ dialog.confirm::backdrop { background: rgba(20, 24, 28, 0.72); }
 .caution { padding: 10px 12px; border-left: 3px solid var(--medium); background: var(--ground); }
 
 .noscript { padding: 24px; }
+
+/* ------------------------------------------------------------------------
+ * Tags: where a fact came from, and what kind of alarm this is. Grey, like
+ * every normal state; the word carries the meaning.
+ * ---------------------------------------------------------------------- */
+.tag {
+  display: inline-block; margin-left: 8px; padding: 0 6px;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  color: var(--steel); font-family: var(--font-narrow); font-size: 11.5px; font-weight: 400; line-height: 18px;
+  vertical-align: 1px; white-space: nowrap;
+}
+.tag.active { background: var(--raised); color: var(--ink); }
+.peer-list { display: flex; flex-wrap: wrap; gap: 2px 8px; }
+.peer-list button.quiet { min-height: 22px; padding: 0 2px; font-weight: 400; }
+.suggested + .suggested { margin-top: 6px; }
+
+/* ------------------------------------------------------------------------
+ * The communication matrix: sources down the side, destinations across the
+ * top. A learned edge is a raised cell with its protocol and a letter per
+ * class of operation; what changes the process is drawn stronger than a
+ * read. An open deviation outlines its cell in its priority's colour, with
+ * the priority's shape: the one place this display uses alarm colour.
+ * ---------------------------------------------------------------------- */
+table.matrix { width: auto; border-collapse: separate; border-spacing: 3px; }
+table.matrix th {
+  position: static; padding: 2px 8px; background: transparent; border: 0;
+  color: var(--ink); font-family: var(--font); font-weight: 600; text-align: left; vertical-align: bottom;
+}
+table.matrix th[scope="row"] { text-align: right; vertical-align: middle; padding-right: 10px; }
+table.matrix th .role { display: block; color: var(--steel); font-family: var(--font-narrow); font-size: var(--t-small); font-weight: 400; }
+table.matrix td.corner { border: 0; background: transparent; color: var(--steel); font-size: var(--t-small); vertical-align: bottom; text-align: right; }
+table.matrix td.corner span { display: block; }
+table.matrix td {
+  min-width: 96px; height: 46px; padding: 4px 6px;
+  background: var(--ground); border: 1px solid #30363B; border-radius: var(--radius);
+  vertical-align: middle;
+}
+table.matrix td.edge { background: var(--raised); border-color: var(--line); }
+table.matrix td.self { background: transparent; border-style: dashed; }
+table.matrix tbody tr:hover { background: transparent; }
+.cell-proto { display: flex; align-items: center; gap: 3px; white-space: nowrap; }
+.cell-proto + .cell-proto { margin-top: 3px; }
+.cell-proto .p { min-width: 4ch; margin-right: 2px; color: var(--steel); font-family: var(--font-narrow); font-size: var(--t-small); }
+.op {
+  display: inline-grid; place-items: center; width: 17px; height: 17px;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  color: var(--steel); font-family: var(--font-narrow); font-size: 11.5px; line-height: 1;
+  text-decoration: none; cursor: help;
+}
+.op.strong { border-color: var(--steel); color: var(--ink); font-weight: 700; }
+table.matrix td.dev-CRITICAL { box-shadow: inset 0 0 0 2px var(--critical); }
+table.matrix td.dev-HIGH { box-shadow: inset 0 0 0 2px var(--high); }
+table.matrix td.dev-MEDIUM { box-shadow: inset 0 0 0 2px var(--medium); }
+table.matrix td.dev-INFO { box-shadow: inset 0 0 0 2px var(--steel); }
+button.dev-mark {
+  min-height: 20px; margin-top: 3px; padding: 0 6px;
+  background: transparent; border: 0; font-family: var(--font-narrow); font-weight: 700;
+}
+button.dev-mark.CRITICAL { color: var(--critical); }
+button.dev-mark.HIGH { color: var(--high); }
+button.dev-mark.MEDIUM { color: var(--medium); }
+button.dev-mark:hover:not(:disabled) { background: var(--ground); }
+.matrix-legend {
+  display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 12px;
+  color: var(--steel); font-size: var(--t-small);
+}
+.matrix-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.matrix-legend .op { cursor: default; }
+.dev-key { color: var(--critical); }
+.alarm:focus-visible { outline-offset: -2px; }
+/* A jump from a matrix mark lands here; it has to show where, even after a click. */
+.alarm[tabindex="-1"]:focus { outline: 2px solid var(--signal); outline-offset: -2px; }
+.learn-progress:empty { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }

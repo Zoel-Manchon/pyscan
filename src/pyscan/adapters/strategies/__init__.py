@@ -6,6 +6,7 @@ to import without scapy installed — scapy is only pulled in when SynScan runs.
 """
 
 from pyscan.adapters.strategies import (
+    enip,  # noqa: F401  (self-registers)
     iec104,  # noqa: F401  (self-registers)
     modbus,  # noqa: F401  (self-registers)
     s7comm,  # noqa: F401  (self-registers)

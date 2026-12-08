@@ -64,6 +64,7 @@ class ReplayIn(BaselineIn):
     capture_id: int
     min_severity: SeverityName = "medium"
     speed: float = Field(0.0, ge=0.0, le=100.0, description="0 replays as fast as possible; 1 at capture speed.")
+    learned: bool = Field(True, description="Watch for deviations from the newest learned baseline, if there is one.")
 
 
 class LiveIn(BaseModel):
@@ -74,6 +75,17 @@ class LiveIn(BaseModel):
 
 class WatchIn(LiveIn, BaselineIn):
     min_severity: SeverityName = "medium"
+    learned: bool = True
+
+
+class LearnIn(LiveIn):
+    capture_id: int | None = Field(None, description="Learn from this capture; leave it out to learn from the wire.")
+    seconds: int = Field(3600, ge=1, le=7 * 24 * 3600)
+    note: str = Field("", max_length=500)
+
+
+class AcceptIn(BaseModel):
+    confirmed: bool = False
 
 
 class RecordIn(LiveIn):
@@ -119,7 +131,7 @@ class ScanIn(TransmitIn):
 
 class SweepIn(TransmitIn):
     network: str = Field(..., min_length=1, max_length=255)
-    ports: str = Field("21,22,23,80,102,443,502,2404,3389,8080", max_length=2000)
+    ports: str = Field("21,22,23,80,102,443,502,2404,3389,8080,20000,44818", max_length=2000)
     discovery: bool = True
 
 
@@ -277,13 +289,36 @@ def build_app(engine: Engine, auth: TokenAuthenticator) -> FastAPI:
 
     @app.post("/api/v1/monitor/replay", status_code=201)
     async def replay(body: ReplayIn, actor: Operator) -> dict[str, Any]:
-        return engine.start_replay(body.capture_id, body.hmi, body.plcs, body.min_severity, body.speed, actor)
+        return engine.start_replay(
+            body.capture_id, body.hmi, body.plcs, body.min_severity, body.speed, actor, body.learned
+        )
 
     @app.post("/api/v1/monitor/watch", status_code=201)
     async def watch(body: WatchIn, actor: Operator) -> dict[str, Any]:
         return await run_in_threadpool(
-            engine.start_watch, body.iface, body.bpf, body.backend, body.hmi, body.plcs, body.min_severity, actor
+            engine.start_watch, body.iface, body.bpf, body.backend, body.hmi, body.plcs, body.min_severity, actor,
+            body.learned,
         )
+
+    # -- the learned baseline -----------------------------------------------
+    @app.get("/api/v1/baselines")
+    async def baselines(_actor: Viewer) -> dict[str, Any]:
+        return engine.learned()
+
+    @app.get("/api/v1/baselines/{version}")
+    async def baseline_matrix(version: int, _actor: Viewer) -> dict[str, Any]:
+        return engine.learned_matrix(version)
+
+    @app.post("/api/v1/baselines/learn", status_code=201)
+    async def learn(body: LearnIn, actor: Configurer) -> dict[str, Any]:
+        return await run_in_threadpool(
+            engine.start_learning, body.capture_id, body.iface, body.bpf, body.backend, body.seconds, body.note,
+            actor,
+        )
+
+    @app.post("/api/v1/alerts/{alert_id}/accept")
+    async def accept(alert_id: int, body: AcceptIn, actor: Configurer) -> dict[str, Any]:
+        return engine.accept_deviation(alert_id, body.confirmed, actor)
 
     @app.get("/api/v1/alerts")
     async def alerts(
@@ -292,6 +327,7 @@ def build_app(engine: Engine, auth: TokenAuthenticator) -> FastAPI:
         severity: SeverityName | None = None,
         run_id: int | None = None,
         before: int | None = None,
+        category: Literal["rule", "deviation", "asset"] | None = None,
         limit: int = Query(200, ge=1, le=1000),
     ) -> list[Any]:
         rows = engine.store.alerts(
@@ -299,6 +335,7 @@ def build_app(engine: Engine, auth: TokenAuthenticator) -> FastAPI:
             severity=severity.upper() if severity else None,
             run_id=run_id,
             before=before,
+            category=category,
             limit=limit,
         )
         return [alert_json(row) for row in rows]
@@ -406,6 +443,12 @@ def build_app(engine: Engine, auth: TokenAuthenticator) -> FastAPI:
     async def assets(_actor: Viewer) -> list[Any]:
         return engine.assets()
 
+    @app.get("/api/v1/assets/changes")
+    async def asset_changes(
+        _actor: Viewer, address: str | None = Query(None, max_length=64), limit: int = Query(200, ge=1, le=2000)
+    ) -> list[Any]:
+        return engine.asset_changes(address, limit)
+
     # -- SIEM ---------------------------------------------------------------
     @app.get("/api/v1/siem")
     async def siem(_actor: Viewer) -> dict[str, Any]:
@@ -439,7 +482,7 @@ def build_app(engine: Engine, auth: TokenAuthenticator) -> FastAPI:
     @app.post("/api/v1/lab", status_code=201)
     async def lab(actor: Operator) -> dict[str, Any]:
         made = await run_in_threadpool(engine.make_lab_capture, actor)
-        return {"capture": made.capture, "hmi": made.hmi, "plcs": made.plcs}
+        return {"capture": made.capture, "normal": made.normal, "hmi": made.hmi, "plcs": made.plcs}
 
     @app.get("/api/v1/reports")
     async def reports(_actor: Viewer) -> list[Any]:

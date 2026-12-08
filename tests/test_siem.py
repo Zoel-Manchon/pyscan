@@ -35,6 +35,7 @@ from pyscan.adapters.output.siem import (
     default_format,
     parse_destination,
     send_test,
+    signature_id,
     to_cef,
     to_json,
 )
@@ -152,6 +153,7 @@ def test_cef_line_carries_the_documented_header_and_fields():
         "src": "10.10.40.66",
         "dst": "10.10.30.21",
         "app": "Modbus",
+        "cat": "rule",
         "msg": "WRITE to the process - FC6 Write Single Register",
         "cs1Label": "ATT&CK technique",
         "cs1": "T0855,T0836",
@@ -192,7 +194,8 @@ def test_hostile_device_text_cannot_forge_a_cef_field_or_a_second_event():
     assert header[6] == "10"
     # The forged "src=6.6.6.6" stayed inside msg; the real source is intact.
     assert fields["src"] == "10.0.0.9|x=1"
-    assert set(fields) == {"rt", "src", "dst", "app", "msg", "cs1Label", "cs1", "cs2Label", "cs2", "cs3Label", "cs3"}
+    assert set(fields) == {"rt", "src", "dst", "app", "cat", "msg", "cs1Label", "cs1", "cs2Label", "cs2", "cs3Label",
+                           "cs3"}
     # What the SIEM reads back is the visible, inert form of what the device said.
     assert fields["msg"] == siem.safe_text(HOSTILE)
     assert "\\x1b[2J" in fields["msg"] and "\\x0a" in fields["msg"]
@@ -254,8 +257,21 @@ def test_json_line_uses_ecs_field_names():
     assert doc["rule"]["id"] == "Modbus-T0855-T0836"
     assert doc["pyscan"] == {
         "severity": "CRITICAL",
+        "category": "rule",
         "recommended_action": "Confirm the source is not the HMI, then isolate it.",
     }
+
+
+def test_an_inventory_change_has_no_destination_and_says_what_it_is():
+    change = alert(dst="", protocol="Inventory", technique="", summary="New asset on the OT network: 10.10.30.142",
+                   category="asset", key=("10.10.30.142", "new asset"))
+    doc = json.loads(to_json(change))
+    assert "destination" not in doc and doc["pyscan"]["category"] == "asset"
+    assert doc["rule"]["id"] == "asset-Inventory-unmapped"
+    header, fields = parse_cef(to_cef(change))
+    assert "dst" not in fields and fields["cat"] == "asset" and header[4] == "asset-Inventory-unmapped"
+    deviation = alert(category="deviation", technique="T0855 Unauthorized Command Message")
+    assert signature_id(deviation) == "deviation-Modbus-T0855"
 
 
 def test_json_keeps_hostile_text_inert_and_on_one_line():

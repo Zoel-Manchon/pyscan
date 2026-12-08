@@ -12,6 +12,7 @@ import re
 
 from typer.testing import CliRunner
 
+from pyscan.adapters.capture.pcap_writer import write_pcap
 from pyscan.cli.main import app
 
 runner = CliRunner()
@@ -31,10 +32,27 @@ def plain(result) -> str:
     return _ANSI.sub("", result.output)
 
 
+_BOX = re.compile(f"[{chr(0x2500)}-{chr(0x257F)}|]")  # box drawing, and the ASCII fallback's bar
+
+
+def flat(result) -> str:
+    """The output as one line: wrapping and Typer's error box are layout, not content."""
+    return " ".join(_BOX.sub(" ", plain(result)).split())
+
+
 def lab_capture(tmp_path):
     path = tmp_path / "lab.pcap"
     assert runner.invoke(app, ["lab", str(path)]).exit_code == 0
     return path
+
+
+def learned_baseline(tmp_path):
+    """The lab's attack beside its normal shift, and a baseline learned from the shift."""
+    lab_capture(tmp_path)
+    out = tmp_path / "baseline.json"
+    result = runner.invoke(app, ["baseline", "learn", str(tmp_path / "lab-normal.pcap"), "--out", str(out)])
+    assert result.exit_code == 0, result.output
+    return out, result
 
 
 # --------------------------------------------------------------------------
@@ -124,6 +142,63 @@ def test_lab_writes_a_capture(tmp_path):
     assert "packets written" in plain(result)
 
 
+def test_lab_writes_the_normal_shift_beside_the_attack(tmp_path):
+    result = runner.invoke(app, ["lab", str(tmp_path / "out.pcap")])
+    assert result.exit_code == 0
+    assert (tmp_path / "out-normal.pcap").stat().st_size > 24
+    assert "pyscan baseline learn" in flat(result) and "--baseline baseline.json" in flat(result)
+    named = runner.invoke(app, ["lab", str(tmp_path / "a.pcap"), "--normal", str(tmp_path / "shift.pcap")])
+    assert named.exit_code == 0 and (tmp_path / "shift.pcap").exists()
+
+
+def test_baseline_learn_writes_the_matrix_and_suggests_the_roles(tmp_path):
+    out, result = learned_baseline(tmp_path)
+    text = flat(result)
+    assert "13 edges from" in text and "Suggested roles" in text
+    assert "Engineering workstation" in text and "Schneider" in text  # the vendor, from the MAC
+    document = json.loads(out.read_text(encoding="utf-8"))
+    assert len(document["edges"]) == 13
+    assert document["assets"]["10.10.30.21"]["identity"]["firmware"] == "3.1"
+
+
+def test_baseline_learn_refuses_a_capture_without_ot_traffic(tmp_path):
+    arp = tmp_path / "arp.pcap"
+    write_pcap(arp, [(1.0, bytes.fromhex("ffffffffffff" "001122334455" "0806") + bytes(28))])
+    out = tmp_path / "b.json"
+    result = runner.invoke(app, ["baseline", "learn", str(arp), "--out", str(out)])
+    assert result.exit_code == 1 and "nothing to learn" in flat(result)
+    assert not out.exists()
+    assert runner.invoke(app, ["baseline", "learn", str(tmp_path / "nope.pcap")]).exit_code == 2
+
+
+def test_monitor_against_a_learned_baseline_needs_no_hmi(tmp_path):
+    out, _ = learned_baseline(tmp_path)
+    result = runner.invoke(app, ["monitor", str(tmp_path / "lab.pcap"), "--baseline", str(out)])
+    assert result.exit_code == 0, result.output
+    text = flat(result)
+    assert "stand in for it (10.10.30.10, 10.10.30.15)" in text
+    assert "a write from a source that never wrote - FC6 Write Single Register" in text
+    assert "New asset on the OT network: 10.10.30.142" in text
+    assert "Learned baseline: 14 deviations" in text
+
+    # --hmi still wins when it is given.
+    given = runner.invoke(app, ["monitor", str(tmp_path / "lab.pcap"), "--baseline", str(out), "--hmi", "10.10.30.10"])
+    assert given.exit_code == 0 and "stand in for it" not in flat(given)
+    assert "Learned baseline:" in flat(given)
+
+
+def test_monitor_refuses_a_file_that_is_not_a_baseline(tmp_path):
+    capture = lab_capture(tmp_path)
+    broken = tmp_path / "broken.json"
+    broken.write_text("{not json", encoding="utf-8")
+    empty = tmp_path / "empty.json"
+    empty.write_text('{"edges": [{"src": 1}]}', encoding="utf-8")
+    cases = ((broken, "Cannot read"), (empty, "holds no learned baseline"), (tmp_path / "gone.json", "Cannot read"))
+    for path, words in cases:
+        result = runner.invoke(app, ["monitor", str(capture), "--baseline", str(path)])
+        assert result.exit_code == 2 and words in flat(result), flat(result)
+
+
 def test_sniff_prints_a_packet_table(tmp_path):
     result = runner.invoke(app, ["sniff", str(lab_capture(tmp_path)), "-n", "3"])
     assert result.exit_code == 0
@@ -131,9 +206,11 @@ def test_sniff_prints_a_packet_table(tmp_path):
 
 
 def test_sniff_can_filter_by_protocol(tmp_path):
-    result = runner.invoke(app, ["sniff", str(lab_capture(tmp_path)), "--proto", "udp"])
-    assert result.exit_code == 0
-    assert "No packets matched" in plain(result)  # the lab capture is all TCP
+    udp = runner.invoke(app, ["sniff", str(lab_capture(tmp_path)), "--proto", "udp"])
+    assert udp.exit_code == 0
+    assert "2 packets" in plain(udp)  # the ListIdentity question and its answer
+    icmp = runner.invoke(app, ["sniff", str(lab_capture(tmp_path)), "--proto", "icmp"])
+    assert "No packets matched" in plain(icmp)  # the lab capture has no ICMP
 
 
 def test_monitor_finds_the_attack_in_the_lab_capture(tmp_path):

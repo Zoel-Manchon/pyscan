@@ -30,12 +30,28 @@ TACTIC_ORDER: tuple[str, ...] = (
 TECHNIQUE_TACTIC: dict[str, str] = {
     "T0846": "Discovery",  # Remote System Discovery
     "T0888": "Discovery",  # Remote System Information Discovery
+    "T0839": "Persistence",  # Module Firmware
     "T0843": "Lateral Movement",  # Program Download
+    "T0867": "Lateral Movement",  # Lateral Tool Transfer
+    "T0845": "Collection",  # Program Upload
+    "T0816": "Inhibit Response Function",  # Device Restart/Shutdown
     "T0858": "Execution",  # Change Operating Mode (also Evasion)
     "T0804": "Inhibit Response Function",  # Block Reporting Message
     "T0855": "Impair Process Control",  # Unauthorized Command Message
     "T0836": "Impair Process Control",  # Modify Parameter
     "T0813": "Impact",  # Denial of Control
+}
+
+# What a deviation from a learned baseline means on the kill chain. A talker
+# pair the site never had is discovery; a write, a program change or a mode
+# change from where none was learned is the attack itself.
+DEVIATION_TECHNIQUES: dict[str, str] = {
+    "new pair": "T0846 Remote System Discovery",
+    "never wrote": "T0855 Unauthorized Command Message",
+    "write": "T0855 Unauthorized Command Message",
+    "program": "T0843 Program Download",
+    "mode change": "T0858 Change Operating Mode",
+    "diagnostics": "T0888 Remote System Information Discovery",
 }
 
 OTHER = "Other"

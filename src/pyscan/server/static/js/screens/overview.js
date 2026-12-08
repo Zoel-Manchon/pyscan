@@ -3,19 +3,20 @@
 import { get, on } from "../api.js";
 import { PRIORITIES, ago, count, dateTime, empty, h, plural, replace, severityText, table } from "../dom.js";
 
-const KIND = { replay: "Replay", watch: "Watch", record: "Recording", scan: "Scan", sweep: "Sweep" };
+const KIND = { replay: "Replay", watch: "Watch", record: "Recording", scan: "Scan", sweep: "Sweep", learn: "Learn" };
 
 function runSummary(run) {
   const s = run.summary ?? {};
   if (run.kind === "replay" || run.kind === "watch") return `${plural(s.alerts ?? 0, "alert")} from ${plural(s.packets ?? 0, "OT packet")}`;
   if (run.kind === "record") return `${plural(s.packets ?? 0, "packet")} recorded`;
+  if (run.kind === "learn") return s.version ? `Version ${s.version}: ${plural(s.edges ?? 0, "edge")}` : `${plural(s.edges ?? 0, "edge")}, not saved`;
   if (run.kind === "scan" || run.kind === "sweep") return s.open !== undefined ? `${plural(s.open, "open port")}` : "";
   return "";
 }
 
 function runTarget(run) {
   const p = run.params ?? {};
-  return p.capture ?? p.target ?? p.network ?? p.iface ?? (run.kind === "watch" || run.kind === "record" ? "default interface" : "-");
+  return p.capture ?? p.target ?? p.network ?? p.iface ?? (["watch", "record", "learn"].includes(run.kind) ? "default interface" : "-");
 }
 
 export function statusWord(run) {
@@ -107,8 +108,9 @@ function gettingStarted(navigate) {
     h("div", { class: "plate-head" }, h("h3", { id: "plate-start" }, "First time here"),
       h("button", { type: "button", class: "primary", onclick: () => navigate("lab") }, "Open the lab")),
     h("ol", { class: "steps" },
-      h("li", {}, h("span", {}, "Generate the lab capture: normal HMI polling with an attack inside it.")),
-      h("li", {}, h("span", {}, "Replay it in the monitor and watch the alarms light the banner.")),
+      h("li", {}, h("span", {}, "Generate the lab captures: a normal shift, and the same plant under attack.")),
+      h("li", {}, h("span", {}, "Learn the baseline from the normal shift: who talks to whom, and how.")),
+      h("li", {}, h("span", {}, "Replay the attack and watch the alarms light the banner.")),
       h("li", {}, h("span", {}, "Acknowledge them, add what you would have done to the timeline.")),
       h("li", {}, h("span", {}, "Write the incident report, and send a test event to your SIEM."))));
 }

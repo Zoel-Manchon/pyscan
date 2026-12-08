@@ -61,6 +61,25 @@ def decode(data: bytes, linktype: int = LINKTYPE_ETHERNET, ts: float = 0.0) -> P
     return Packet(ts=ts, length=length, protocol="?")
 
 
+def link_addresses(data: bytes, linktype: int = LINKTYPE_ETHERNET) -> tuple[str | None, str | None]:
+    """(source MAC, destination MAC) from the link header, when the frame has one.
+
+    Kept apart from `decode`, so the packet view does not pay for MACs it
+    never shows. A Linux cooked capture records only the sender's address.
+    """
+    if linktype == LINKTYPE_ETHERNET and len(data) >= 14:
+        return _mac(data[6:12]), _mac(data[0:6])
+    if linktype == LINKTYPE_LINUX_SLL and len(data) >= 16:
+        hardware, size = struct.unpack_from(">HH", data, 2)
+        if hardware == 1 and size == 6:  # ARPHRD_ETHER
+            return _mac(data[6:12]), None
+    return None, None
+
+
+def _mac(raw: bytes) -> str:
+    return ":".join(f"{byte:02x}" for byte in raw)
+
+
 def _decode_ethernet(data: bytes, ts: float, length: int) -> Packet:
     if len(data) < 14:
         return Packet(ts=ts, length=length, protocol="?")

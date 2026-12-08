@@ -33,7 +33,8 @@ from rich.text import Text
 
 from pyscan.adapters.output.sanitize import safe_text
 from pyscan.domain.models import PortState
-from pyscan.domain.ot_detect import OT_PORTS, Alert, Severity
+from pyscan.domain.ot_detect import Alert, Severity
+from pyscan.domain.ot_ports import ot_protocol
 
 if TYPE_CHECKING:
     from pyscan.domain.packet import Packet
@@ -212,6 +213,11 @@ class Trimmed:
             yield Segment.line()
 
 
+def route(alert: Alert) -> str:
+    """Who talked to whom, as plain text; an inventory alarm names only its device."""
+    return f"{alert.src} -> {alert.dst}" if alert.dst else alert.src
+
+
 def alert_block(alert: Alert, clock: str, glyphs: Glyphs = UNICODE) -> Trimmed:
     """One alert as an alarm-list entry, shared by the console and the TUI.
 
@@ -222,14 +228,16 @@ def alert_block(alert: Alert, clock: str, glyphs: Glyphs = UNICODE) -> Trimmed:
     body.append(clock, style=MUTED)
     body.append("  ")
     body.append(safe_text(alert.src), style=STRONG)
-    body.append(f" {glyphs.arrow} ", style=MUTED)
-    body.append(safe_text(alert.dst), style=STRONG)
+    if alert.dst:  # an inventory alarm is about one device, not a conversation
+        body.append(f" {glyphs.arrow} ", style=MUTED)
+        body.append(safe_text(alert.dst), style=STRONG)
     body.append("  ")
     body.append(safe_text(alert.protocol), style=ACCENT)
     body.append("  ")
     body.append(safe_text(alert.summary))
-    body.append("\nATT&CK: ", style=MUTED)
-    body.append(safe_text(alert.technique))
+    if alert.technique:
+        body.append("\nATT&CK: ", style=MUTED)
+        body.append(safe_text(alert.technique))
     body.append("\nAction: ", style=MUTED)
     body.append(safe_text(alert.action), style=STRONG if alert.severity is Severity.CRITICAL else "")
 
@@ -249,9 +257,9 @@ def port_state_text(state: PortState, glyphs: Glyphs = UNICODE) -> Text:
 
 def protocol_label(packet: Packet) -> Text:
     """Name the OT protocol when there is one; otherwise the transport."""
-    for port in (packet.dport, packet.sport):
-        if port is not None and packet.protocol == "TCP" and port in OT_PORTS:
-            return Text(OT_PORTS[port], style=f"bold {SIGNAL}")
+    name = ot_protocol(packet)
+    if name is not None:
+        return Text(name, style=f"bold {SIGNAL}")
     style = STEEL if packet.protocol in _QUIET_PROTOCOLS else ""
     return untrusted(packet.protocol, style=style)
 
