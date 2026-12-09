@@ -364,8 +364,10 @@ def test_a_webhook_needs_consent_then_sends_signed_events_it_asked_for(
     tested = client.post(f"/api/v1/webhooks/{hook['id']}/test").json()
     assert tested["ok"] is True and receiver.got[-1][0]["x-pyscan-event"] == "ping"
     assert client.patch(f"/api/v1/webhooks/{hook['id']}", json={"enabled": False}).json()["enabled"] is False
-    assert client.delete(f"/api/v1/webhooks/{hook['id']}").status_code == 204
-    assert client.delete(f"/api/v1/webhooks/{hook['id']}").status_code == 404
+    removed = client.delete(f"/api/v1/webhooks/{hook['id']}")
+    assert removed.status_code == 204
+    gone = client.delete(f"/api/v1/webhooks/{hook['id']}")
+    assert gone.status_code == 404
     actions = {row["action"] for row in client.get("/api/v1/audit").json()}
     assert {"webhook.add", "webhook.test", "webhook.disable", "webhook.remove"} <= actions
 
