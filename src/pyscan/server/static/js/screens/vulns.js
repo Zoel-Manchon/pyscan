@@ -7,6 +7,7 @@
 // firmware" when the firmware is not known. A feed is someone else's file, so
 // everything from it goes in as text, and only http(s) references become links.
 
+import { createTask } from "../tasks.js";
 import { get, on, post, query, request } from "../api.js";
 import { bytes, count, dateTime, empty, h, plural, problem, replace, segmented, table, toast } from "../dom.js";
 import { sitePicker } from "../sites.js";
@@ -230,7 +231,9 @@ export default {
               advisory.products.length > 12 ? h("div", { class: "hint" }, `and ${count(advisory.products.length - 12)} more`) : null)]
             : null),
         links.length ? [h("h4", {}, "References"), h("ul", { class: "links" }, links)] : null,
-        h("div", { class: "row" }, h("button", { type: "button", class: "quiet", onclick: () => navigate("inventory", { address: match.address }) }, "Open the device in the inventory"))));
+        h("div", { class: "row" },
+          h("button", { type: "button", "data-needs": "configure", onclick: (event) => createTask("vulnerability", `${match.cve}@${match.address}`, navigate, event.currentTarget) }, "Create task"),
+          h("button", { type: "button", class: "quiet", onclick: () => navigate("inventory", { address: match.address }) }, "Open the device in the inventory"))));
     }
 
     function drawDetailPrompt() {

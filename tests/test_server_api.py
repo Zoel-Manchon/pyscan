@@ -98,7 +98,7 @@ def test_the_right_token_is_let_in(client: TestClient) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["version"] and body["mode"] == "desktop"
-    assert body["schema"] == 7 and body["sites"] == ["local"] and body["sensors"] is None
+    assert body["schema"] == 8 and body["sites"] == ["local"] and body["sensors"] is None
     assert "Modbus" in body["captures"]["protocols"] and body["captures"]["local_files"] is True
 
 

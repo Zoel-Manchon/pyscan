@@ -15,6 +15,7 @@ import itertools
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -72,6 +73,12 @@ class EventBus:
         self._subscribers: set[Subscription] = set()
         self._lock = threading.Lock()
         self._seq = itertools.count(1)
+        self._listeners: list[Callable[[str, dict[str, Any]], None]] = []
+
+    def listen(self, listener: Callable[[str, dict[str, Any]], None]) -> None:
+        """Call `listener(kind, data)` on every event, on the publishing thread. It must not block."""
+        with self._lock:
+            self._listeners.append(listener)
 
     def subscribe(self) -> Subscription:
         """Call on the event loop the subscription will be read from."""
@@ -94,5 +101,9 @@ class EventBus:
         with self._lock:
             event = Event(next(self._seq), kind, data)
             targets = list(self._subscribers)
+            listeners = list(self._listeners)
         for subscription in targets:
             subscription.push(event)
+        for listener in listeners:
+            with contextlib.suppress(Exception):  # a listener's fault must not reach the publisher
+                listener(kind, data)

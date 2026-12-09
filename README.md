@@ -440,9 +440,9 @@ demoted or disabled.
 | --- | --- |
 | Viewer | Read everything: alarms, inventory, baseline, captures, reports. Changes nothing |
 | Operator | A viewer who also works the alarms (acknowledge, close, annotate), replays, watches, records and writes reports |
-| Analyst | An operator who also sets the baseline (learn, accept a deviation), the captures, SIEM forwarding and sensor learning |
+| Analyst | An operator who also sets the baseline (learn, accept a deviation), the captures, SIEM forwarding, webhooks and sensor learning, and works remediation tasks |
 | Engineer | An analyst who may also scan and sweep: the only role that puts packets on a network |
-| Administrator | Everything, plus accounts, enrolling and revoking sensors, and the audit log |
+| Administrator | Everything, plus accounts, enrolling and revoking sensors, the audit log, and accepting a risk on a remediation task |
 
 Every route of the API names the permission it needs, and a test fails if one
 does not. The page hides what a role cannot do, but the engine is what
@@ -758,6 +758,58 @@ counted. Summaries and reference lists are capped, and only `https://` and
 The Lab's step **Check the controllers against advisories** imports a practice
 feed instead. Its made-up advisories have CVE ids from the year 0000, name the
 lab's own controllers, and say they are not real vulnerabilities.
+
+### Remediation, compliance, webhooks and the CMDB export
+
+**Tasks.** An alarm in the monitor, or a match in Vulnerabilities, has a
+**Create task** button. A task has an owner, a due date and a state: open, in
+progress, done, or accepted risk. Comments and evidence go on it; every change
+is a line on the task and an entry in the audit log. An analyst makes and
+works tasks; only an administrator accepts a risk, with a reason in words and,
+if they like, a date to look again, and only an administrator reopens one. One
+alarm, or one advisory on one device, has at most one task being worked:
+pressing the button again opens the one that exists. Tasks are never purged.
+
+**Compliance.** The Compliance display sets what pyscan measured against
+IEC 62443-3-3 (SR 1.1 to SR 7.8) and NIS2 Article 21(2)(a) to (j). Each
+requirement gets one of three words. *Covered*: current evidence that passes
+the check written beside it (for SR 7.8, at least 80% of devices identified
+and one seen in the last 30 days). *Partial*: some evidence, or a requirement
+larger than a passive monitor can see (segmentation is observed, not
+enforced). *Not measured*: nothing to say. Not measured is never counted as
+covered: passwords on the PLCs, malware protection, suppliers and training are
+not measured however clean the rest is. Where the evidence is the console's
+own (its audit log, its backups) the report says so. It exports to Markdown
+and to a self-contained HTML page made to print, with no PDF library; each
+export is audited.
+
+**Webhooks.** The Webhooks display (analyst and up) sends chosen events
+(`alert.raised`, `alert.changed`, `task.created`, `task.updated`) as JSON to a
+URL. Adding one sends data off the computer, so it is confirmed first, like a
+scan, and audited. Each request carries:
+
+```text
+X-Pyscan-Event: alert.raised
+X-Pyscan-Delivery: 5f0c...
+X-Pyscan-Timestamp: 1765180800
+X-Pyscan-Signature: v1=<hex HMAC-SHA256 of "1765180800." + body, keyed with the webhook's secret>
+```
+
+The secret is shown once. A receiver recomputes the signature over the bytes
+it got, compares in constant time and refuses a timestamp more than five
+minutes from its clock (`pyscan.server.webhooks.verify` does exactly that).
+Deliveries wait in the database: a receiver that is down is tried again after
+30 s, then twice as long each time, eight tries in all, and then the delivery
+is a dead letter, listed with its last error to retry or discard. Redirects
+are not followed.
+
+**CMDB export.** The Inventory has **Export JSON** and **Export CSV**
+(`GET /api/v1/assets/export?format=json|csv`). The JSON is the documented
+`pyscan-inventory` format, version 1 (see `server/cmdb.py`): one object per
+device with address, MAC, vendor, product, firmware, serial, role, first and
+last seen in UTC ISO 8601, open ports, protocols, peers and sources; unknown
+fields are null. Every CSV cell goes through `safe_cell`, so a device that
+names itself `=HYPERLINK(...)` stays text in a spreadsheet. Exports are audited.
 
 ### Keeping the data: backups, restores and retention
 
@@ -1269,13 +1321,18 @@ src/pyscan/
     ├── jobs.py · events.py        long work on threads; live updates for each client
     ├── store.py                   SQLite, versioned schema: runs, alarms, timeline, assets and
     │                              their changes, baseline versions, reports, audit, sensors
-    │                              and their enrollments, accounts, advisories; every row of a
+    │                              and their enrollments, accounts, advisories, tasks, webhook
+    │                              deliveries; every row of a
     │                              site's own carries its site
     ├── captures.py                the captures on file, paged without loading them
     ├── siem_hub.py                SIEM destinations, open for the console's lifetime
     ├── sensors.py                 ★ the sensor listener: enrollment, renewal, sessions, revocation,
     │                              sites
     ├── advisories.py              feeds imported and audited; which devices each advisory names
+    ├── tasks.py                   remediation tasks: owner, due date, states, accepted risks
+    ├── compliance.py              IEC 62443-3-3 and NIS2 Art. 21 against measured evidence
+    ├── webhooks.py                ★ signed outgoing webhooks, retries, dead letters
+    ├── cmdb.py                    the inventory as CSV and documented JSON, and its reader
     ├── backup.py                  ★ a backup made while the console runs; a restore checked first
     ├── maintenance.py             how long each kind of data is kept, and the purge
     ├── datalock.py                one console per data folder, held with an OS lock
