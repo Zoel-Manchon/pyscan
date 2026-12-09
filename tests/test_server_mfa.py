@@ -114,17 +114,20 @@ def test_enroll_then_sign_in_with_a_code_and_a_recovery_code(engine: Engine, adm
         secret = started["secret"].replace(" ", "")
         wrong = c.post("/api/v1/session/mfa/confirm", json={"code": "000000"}, headers=key)
         assert wrong.status_code == 400
-        good = c.post("/api/v1/session/mfa/confirm", json={"code": totp.code_at(secret, totp.step_of())}, headers=key)
+        # One step for the whole test: read from the clock twice, a 30 s boundary
+        # could fall between, and the "used" step would then be a fresh one.
+        enrolled = totp.step_of()
+        good = c.post("/api/v1/session/mfa/confirm", json={"code": totp.code_at(secret, enrolled)}, headers=key)
         assert good.status_code == 200
         recovery = good.json()["recovery"]
         assert c.post("/api/v1/session/mfa", headers=key).status_code == 400  # already on
     with client(engine) as c:
         needs = c.post("/api/v1/session", json={"name": "ana", "password": GOOD}, headers=ORIGIN)
         assert needs.status_code == 401 and needs.json()["second_factor"] is True
-        same = totp.code_at(secret, totp.step_of())
+        same = totp.code_at(secret, enrolled)
         refused = c.post("/api/v1/session", json={"name": "ana", "password": GOOD, "code": same}, headers=ORIGIN)
         assert refused.status_code == 401  # the step that enrolled was used
-        later = totp.code_at(secret, totp.step_of() + 1)
+        later = totp.code_at(secret, enrolled + 1)
         signed_in(c, "ana", later)
     with client(engine) as c:
         key = signed_in(c, "ana", recovery[0])
@@ -156,9 +159,10 @@ def test_the_policy_holds_managers_until_they_enroll(engine: Engine, admin: Test
         assert held.status_code == 403 and "two-factor" in held.json()["detail"]
         assert c.get("/api/v1/session", headers=key).json()["must_enroll"] is True
         secret = c.post("/api/v1/session/mfa", headers=key).json()["secret"].replace(" ", "")
-        c.post("/api/v1/session/mfa/confirm", json={"code": totp.code_at(secret, totp.step_of())}, headers=key)
+        enrolled = totp.step_of()
+        c.post("/api/v1/session/mfa/confirm", json={"code": totp.code_at(secret, enrolled)}, headers=key)
         assert c.get("/api/v1/users", headers=key).status_code == 200
-        off = c.post("/api/v1/session/mfa/disable", json={"code": totp.code_at(secret, totp.step_of() + 1)},
+        off = c.post("/api/v1/session/mfa/disable", json={"code": totp.code_at(secret, enrolled + 1)},
                      headers=key)
         assert off.status_code == 400  # the policy keeps it on
     with client(engine) as c:
