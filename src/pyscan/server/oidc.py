@@ -93,7 +93,8 @@ def fetch(request: urllib.request.Request) -> bytes:
     """One request to the identity provider: a timeout, a size cap, https only."""
     _check_url(request.full_url, "address")
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:  # nosec B310 - scheme checked above
+        # bandit B310: scheme checked above
+        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:  # nosec B310
             body: bytes = response.read(MAX_RESPONSE + 1)
     except urllib.error.HTTPError as exc:
         raise SsoError(f"The identity provider answered {exc.code} at {request.full_url[:200]}.") from exc

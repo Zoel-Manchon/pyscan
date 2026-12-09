@@ -335,5 +335,6 @@ def pinning_context() -> ssl.SSLContext:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.check_hostname = False
-    context.verify_mode = ssl.CERT_NONE  # nosec B501 - pinned by fingerprint before any byte is sent
+    # bandit B501: pinned by fingerprint before any byte is sent
+    context.verify_mode = ssl.CERT_NONE  # nosec B501
     return context

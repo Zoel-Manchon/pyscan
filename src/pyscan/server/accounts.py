@@ -454,7 +454,8 @@ class Sessions:
 
 
 # -- service tokens -------------------------------------------------------------------
-TOKEN_PREFIX = "pyscan_"  # nosec B105 - the public mark every token starts with, not a secret
+# bandit B105: the public mark every token starts with, not a secret
+TOKEN_PREFIX = "pyscan_"  # nosec B105
 # A token is for a program that reads and works alarms: never one that transmits or manages.
 TOKEN_ROLES = (Role.VIEWER, Role.OPERATOR, Role.ANALYST)
 MAX_TOKEN_DAYS = 730
