@@ -563,6 +563,20 @@ built on the assumption that someone will try them (`server/accounts.py`,
   audience, expiry and subject. The provider must be `https://`, every answer
   from it is size-capped, and a key the console has not seen fetches the key
   set again at most every 10 seconds.
+- **Two-factor sign-in is built in** (`server/totp.py`, RFC 6238). Under the
+  account menu, "Two-factor sign-in" shows a QR code for any authenticator
+  app. The console draws the code itself (`server/qr.py`), so the secret never
+  goes to a web service. The first good code turns it on and shows ten
+  recovery codes once. Only their SHA-256 is kept, and each works once. A code
+  is good for its 30 seconds and one step either side, and only once: a code
+  read over a shoulder cannot be used again. Wrong codes count against the same
+  limits as wrong passwords. On the Users display an administrator can require
+  it of administrators or of everyone; until such an account sets it up, its
+  session can do nothing else. A lost phone is `pyscan users mfa reset NAME`,
+  or "Reset two-factor" on the Users display, which also ends the account's
+  sessions. SSO accounts are left to the identity provider's own MFA.
+  Every step (start, enable, recovery code used, refusal, reset, policy) is
+  audited.
 - **The launch link is the one door that needs no account.** It changes at
   every start, and is printed only to the server's own output.
 
@@ -879,6 +893,29 @@ start, every six hours, and on "Purge now", which asks first; keeping less
 asks first too. Each change of policy and each purge that removed anything is
 in the audit log, the purge's own entry written after it so it survives.
 
+**The audit log shows tampering** (`server/auditchain.py`). Each entry carries
+a SHA-256 over the entry before it and its own content: id, time, site, who,
+from where, action, target and detail. An entry changed, removed or slipped in
+breaks the chain at that row. A retention purge removes only the oldest entries,
+a contiguous run, and first records an anchor: the last removed entry's hash,
+id and time. The chain then goes on from the anchor, and the purge's own
+`audit.purge` entry is chained after it. Every write takes SQLite's write lock
+first (`BEGIN IMMEDIATE`), so a command line writing beside a running console
+cannot fork the chain. Check it at any time; it changes nothing:
+
+```bash
+pyscan data verify-audit                 # "The audit chain holds: 1824 rows" and the head's hash, or
+                                         # "breaks at row 913: the row was changed" (exit code 1)
+```
+
+The Data display shows the same, with the head (the newest row and its hash).
+A chain on one disk proves nothing against whoever can rewrite that disk, so
+an administrator can have the head sent to every SIEM destination after each
+purge and once a day ("Send the head to the SIEM", which asks first). Once
+someone else holds a head, rewriting the history before it no longer matches.
+Rows written before the chain existed (schema 8 and older) are chained once,
+the first time a database with the chain is opened.
+
 ### Live capture and Npcap
 
 Live capture on Windows needs [Npcap](https://npcap.com/#download). pyscan
@@ -916,6 +953,37 @@ data folder.
 
 CI builds the one-folder exe on `windows-latest` with the Rust core, runs its
 self-test, and keeps it as the `pyscan-windows-unsigned` artifact for 14 days.
+
+**What is inside, and that it is what CI built.** Beside it, the
+`pyscan-windows-provenance` artifact holds a CycloneDX SBOM of the Python
+environment pyscan.exe was frozen from (`pyscan-python.cdx.json`, made by
+`cyclonedx-py`), one of the Rust capture core's crates
+(`pyscan-capture-rust.cdx.json`, made by `cargo cyclonedx` from `Cargo.lock`),
+and `SHA256SUMS`, one line for every file of the build and of both SBOMs. The
+`package` job does the same for the wheel and sdist (`pyscan-python-package`).
+To check a download against it:
+
+```bash
+cd dist && sha256sum -c provenance/SHA256SUMS     # Linux, macOS, Git Bash: every line says OK
+```
+
+```powershell
+# Windows PowerShell, from the folder holding pyscan\ and provenance\
+Get-Content provenance\SHA256SUMS | ForEach-Object {
+    $hash, $file = $_ -split "  ", 2
+    if ((Get-FileHash -Algorithm SHA256 $file).Hash.ToLower() -ne $hash) { "MISMATCH $file" }
+}                                                  # prints nothing when every file matches
+```
+
+A checksum only shows that the files are the ones the build listed. It does
+not show who made them. That needs a signature, and pyscan ships no key. The
+hook for one is `packaging/sign.sh`. CI runs it when the repository variable
+`PYSCAN_SIGNING` is `on`, after the self-test and before the checksums, so
+`SHA256SUMS` covers the signed files. Put your organisation's signing there:
+Authenticode with `signtool` and a certificate held in a secret or a cloud HSM,
+and Sigstore's `cosign sign-blob` for the SBOMs and `SHA256SUMS`. As shipped,
+the script fails on purpose, so turning the variable on without filling it in
+fails the build instead of passing unsigned files off as signed ones.
 
 > **Sign it before you give it to anyone.** The build is unsigned. Microsoft
 > Defender and SmartScreen flag unsigned network tools, and a port scanner
@@ -1308,12 +1376,15 @@ src/pyscan/
 │                                  incident_report · siem · siem_console · sniff_tui · monitor_tui
 │                                  sanitize (device text made inert, for screens and spreadsheets)
 ├── cli/                        main (Typer) · sensor (enroll, run, status) · users (and tokens) · cve
-│                               data (backup, verify, restore) · banner · __main__ (python -m pyscan)
+│                               data (backup, verify, restore, verify-audit) · banner · __main__ (python -m pyscan)
 └── server/                     the console: a second front end over the same core
     ├── config.py                  one instance: mode, data folder, the names it answers to
     ├── security.py                ★ Host, Origin and session, checked on every request
     ├── accounts.py                ★ accounts, roles and permissions, passwords, sessions kept as
-    │                              hashes, service tokens, throttling
+    │                              hashes, service tokens, throttling, the two-factor policy
+    ├── totp.py                    ★ RFC 6238 codes, each step used once; recovery codes kept as hashes
+    ├── qr.py                      a QR code made here (ISO/IEC 18004, byte mode, level M), for enrollment
+    ├── auditchain.py              ★ the audit log's hash chain: canonical rows, the purge anchor, verify
     ├── oidc.py                    ★ single sign-on: discovery, PKCE, the ID token's signature and claims
     ├── api.py                     the routes under /api/v1, and the event WebSocket
     ├── errors.py                  what can go wrong in a request, each kind with its HTTP status

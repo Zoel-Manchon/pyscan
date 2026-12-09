@@ -1,4 +1,4 @@
-"""`pyscan data`: back up a console's data folder, check a backup, restore one.
+"""`pyscan data`: back up a console's data folder, check a backup, restore one, check the audit chain.
 
 `pyscan data backup` is safe while the console runs (SQLite's online backup
 copies a consistent database), so it can be scheduled: cron, a systemd timer,
@@ -126,6 +126,36 @@ def verify_backup(file: Path = typer.Argument(..., help="The backup to check."))
         return
     _out.print(Text(f"{file.name} is sound: {_files(len(manifest['files']))}, schema {manifest['schema']}, made "
                     f"{manifest.get('created_at', '?')} by pyscan {manifest.get('pyscan', '?')}."))
+
+
+@data_app.command("verify-audit")
+def verify_audit(data_dir: Path | None = _data_option()) -> None:
+    """Walk the audit log's hash chain and name the first row that breaks it. Changes nothing."""
+    try:
+        from pyscan.server import auditchain
+        from pyscan.server.store import Store, StoreError
+    except ImportError:
+        _fail(_HINT)
+        return
+    path = _folder(data_dir) / "pyscan.db"
+    if not path.is_file():
+        _fail(f"There is no console database at {path}.")
+    try:
+        store = Store(path)
+    except StoreError as exc:
+        _fail(str(exc))
+        return
+    try:
+        anchor = store.audit_anchor()
+        result = auditchain.verify(store.audit_chain(), anchor)
+    finally:
+        store.close()
+    if not result["ok"]:
+        _fail(f"The audit chain breaks at row {result['broken_at']}: {result['reason']}. "
+              f"{result['checked']} rows before it hold.")
+    since = f", chained from the anchor of the purge through row {anchor['id']}" if anchor else ""
+    _out.print(Text(f"The audit chain holds: {result['checked']} rows{since}."))
+    _out.print(Text(f"Head: row {result['head_id']}, sha256 {result['head']}", style=theme.MUTED))
 
 
 @data_app.command("restore")

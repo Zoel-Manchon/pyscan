@@ -44,9 +44,11 @@ import ipaddress
 import itertools
 import logging
 import secrets
+import sqlite3
 import ssl
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -57,7 +59,7 @@ from pyscan.adapters.sensor.wire import LINK_ERRORS, close, describe, read_messa
 from pyscan.domain import sensor_link
 from pyscan.domain.inventory import Change, Sighting
 from pyscan.domain.learned_baseline import Matrix
-from pyscan.domain.ot_detect import Alert
+from pyscan.domain.ot_detect import Alert, Severity
 from pyscan.domain.sensor_link import EnrollmentToken, Events, Learned, LinkError
 from pyscan.server.errors import ConfirmationRequired, EngineError, NotFound
 from pyscan.server.events import EventBus
@@ -76,6 +78,59 @@ SITE_LOCAL = "local"
 DAY = 86_400.0
 RENEW_WINDOW_DAYS = sensor_link.RENEW_DAYS + 30  # a little more than sensors wait, for clocks that drift
 SERVER_RENEW_SECONDS = DAY  # how often the console looks at its own certificate's end
+HEALTH_SECONDS = 30.0  # how often the fleet's health is worked out
+SILENT_SECONDS = IDLE_SECONDS  # no word from a sensor for this long and it is silent
+BACKLOG_ITEMS = 5000  # items waiting in a sensor's spool past which it is degraded
+DROP_RATE = 0.01  # the share of frames a capture may lose before its sensor is degraded
+CERT_WARN_DAYS = 30  # a sensor certificate this close to its end degrades its sensor
+MAX_SUMMARY = 1000
+COMMAND_WORDS = {
+    "restart": "Restart the sensor's capture",
+    "rotate": "Give the sensor a new certificate now",
+    "filter": "Change the sensor's capture filter",
+    "pause": "Pause the sensor's capture: its wire goes unwatched until it resumes",
+    "resume": "Resume the sensor's capture",
+}
+HEALTH_ORDER = {"silent": 0, "degraded": 1, "ok": 2, "waiting": 3, "revoked": 4}
+
+
+def health_of(row: Row, status: Mapping[str, Any], connected: bool, now: float) -> tuple[str, list[str]]:
+    """A sensor's health and the reasons for it: ok, degraded or silent (or waiting, revoked)."""
+    if row.get("revoked_at") is not None:
+        return "revoked", []
+    if row.get("last_seen") is None:
+        return "waiting", ["has not reported yet"]
+    if not connected and now - float(row["last_seen"]) >= SILENT_SECONDS:
+        return "silent", [f"no word for {_span(now - float(row['last_seen']))}"]
+    reasons: list[str] = []
+    if status.get("paused"):
+        reasons.append("capture paused by an administrator")
+    elif not status.get("capturing"):
+        reasons.append("not capturing")
+    if status.get("error"):
+        reasons.append(safe_text(str(status["error"]))[:200])
+    if int(status.get("spooled") or 0) > BACKLOG_ITEMS:
+        reasons.append(f"{int(status['spooled'])} items waiting to reach the console")
+    if int(status.get("dropped") or 0) > 0:
+        reasons.append(f"its spool let {int(status['dropped'])} items go")
+    lost, frames = status.get("capture_dropped"), int(status.get("frames") or 0)
+    if isinstance(lost, int) and lost > 0 and lost / max(1, frames + lost) > DROP_RATE:
+        reasons.append(f"the capture lost {lost / (frames + lost):.1%} of frames")
+    ends = row.get("cert_expires")
+    if isinstance(ends, (int, float)) and ends - now < CERT_WARN_DAYS * DAY:
+        reasons.append("its certificate ends " + ("now" if ends <= now else f"in {_span(ends - now)}"))
+    return ("degraded" if reasons else "ok"), reasons
+
+
+def _span(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 120:
+        return f"{seconds} s"
+    if seconds < 7200:
+        return f"{seconds // 60} min"
+    if seconds < 2 * DAY:
+        return f"{seconds // 3600} h"
+    return f"{int(seconds // DAY)} days"
 
 
 class SensorError(EngineError):
@@ -123,6 +178,7 @@ class _Session:
     ended: str = "disconnected"
     expires: float | None = None  # when the certificate this link was made with ends
     renewed: bool = False  # a renewal was asked for on this link
+    rotate: bool = False  # an administrator asked for a new certificate now: the renewal window does not apply
 
 
 class SensorHub:
@@ -154,6 +210,7 @@ class SensorHub:
         self._requests: dict[int, dict[str, Any]] = {}
         self._request_ids = itertools.count(1)
         self._context: ssl.SSLContext | None = None
+        self._last_command: dict[int, dict[str, Any]] = {}  # per sensor: the newest command and how it went
 
     # -- the listener's thread ----------------------------------------------
     def start(self) -> None:
@@ -180,6 +237,7 @@ class SensorHub:
             self.port = int(server.sockets[0].getsockname()[1])
             ready.set()
             self._tasks.add(loop.create_task(self._renew_own()))
+            self._tasks.add(loop.create_task(self._watch_health()))
             try:
                 loop.run_until_complete(self._stop.wait())
                 server.close()
@@ -213,6 +271,120 @@ class SensorHub:
                 continue
             if renewed:
                 await asyncio.to_thread(self._renewed_own)
+
+    async def _watch_health(self) -> None:
+        """Work out each sensor's health now and then; a change to silent or degraded raises an alarm."""
+        if self._stop is None:  # pragma: no cover - started only by start()
+            return
+        while not self._stop.is_set():
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._stop.wait(), timeout=HEALTH_SECONDS)
+            if self._stop.is_set():
+                return
+            try:
+                await asyncio.to_thread(self.check_health)
+            except (sqlite3.Error, OSError) as exc:  # the store closed under it, or the disk: next time
+                logger.warning("sensor health could not be worked out: %s", exc)
+
+    def check_health(self, now: float | None = None) -> list[Row]:
+        """Each sensor's health; changes are recorded, and a turn for the worse raises an alarm. Returns changes."""
+        now = time.time() if now is None else now
+        with self._lock:
+            sessions = dict(self._sessions)
+        changed: list[Row] = []
+        for row in self.store.sensors():
+            session = sessions.get(int(row["id"]))
+            status = session.status if session is not None else (row.get("status") or {})
+            health, reasons = health_of(row, status, session is not None, now)
+            before = row.get("health") or "waiting"
+            if health == before:
+                continue
+            self.store.sensor_health(int(row["id"]), health, now)
+            changed.append({"id": row["id"], "name": row["name"], "site": row["site"], "health": health,
+                            "was": before, "reasons": reasons})
+            if health in ("silent", "degraded") or (before in ("silent", "degraded") and health == "ok"):
+                self._health_alarm(row, health, before, reasons, now)
+        if changed:
+            self._changed()
+        return changed
+
+    def _health_alarm(self, row: Row, health: str, before: str, reasons: list[str], now: float) -> None:
+        name, site = str(row["name"]), str(row["site"])
+        if health == "ok":
+            severity, summary = Severity.INFO, f"Sensor {name} is healthy again (was {before})"
+            action = "Nothing to do; the sensor reports normally."
+        elif health == "silent":
+            severity, summary = Severity.HIGH, f"Sensor {name} at site {site} is silent: {'; '.join(reasons)}"
+            action = ("Check the sensor's host, its network path to the console, and `pyscan sensor run` on it: "
+                      "while it is silent, nothing on its wire is watched.")
+        else:
+            severity, summary = Severity.MEDIUM, f"Sensor {name} at site {site} is degraded: {'; '.join(reasons)}"
+            action = "Open the sensor in the Sensors display; each reason says what to look at."
+        alert = Alert(ts=now, severity=severity, src=f"sensor:{name}", dst="console", protocol="sensor",
+                      summary=summary[:MAX_SUMMARY], technique="T0881" if health == "silent" else "",
+                      action=action, category="sensor", key=("sensor-health", str(row["id"]), health))
+        view = self.store.for_site(site, name)
+        for added in view.add_alerts(row.get("run_id"), [alert]):
+            self.bus.publish("alert", alert_json(added))
+        self.siem.submit(alert)
+        self.store.audit(SYSTEM, "sensor.health", f"{site}/{name}", sensor=row["id"], health=health, was=before,
+                         reasons=reasons)
+
+    # -- remote commands ------------------------------------------------------------------
+    def command(self, sensor_id: int, action: str, bpf: str | None, confirmed: bool, actor: Actor) -> Row:
+        """Ask a connected sensor to restart, rotate its certificate, change its filter, pause or resume."""
+        if action not in sensor_link.COMMANDS:
+            raise EngineError(f"A sensor can be asked to {', '.join(sorted(sensor_link.COMMANDS))}.")
+        row = self.store.sensor_by_id(sensor_id)
+        if row is None or row["revoked_at"] is not None:
+            raise NotFound(f"There is no enrolled sensor {sensor_id}.")
+        try:
+            clean = sensor_link.valid_bpf(bpf or "") if action == "filter" else None
+        except LinkError as exc:
+            raise EngineError(str(exc)) from exc
+        with self._lock:
+            session = self._sessions.get(sensor_id)
+        if session is None:
+            raise EngineError(f"Sensor {row['name']} is not connected: it can be asked once it reports again.")
+        plan = {"what": action, "sensor": safe_text(row["name"]), "site": safe_text(row["site"]),
+                "words": COMMAND_WORDS[action], "bpf": clean,
+                "current_bpf": safe_text(str(session.status.get("bpf") or "")) or None}
+        if not confirmed:
+            raise ConfirmationRequired(f"{COMMAND_WORDS[action]}: confirm it in the console first.", plan)
+        request = next(self._request_ids)
+        self._requests[request] = {"sensor": sensor_id, "actor": actor, "action": action, "bpf": clean,
+                                   "at": time.time()}
+        if action == "rotate":
+            session.rotate = True
+            session.renewed = False
+        self._send(session, sensor_link.command(request, action, clean))
+        detail: dict[str, Any] = {"sensor": sensor_id, "action": action, "request": request}
+        if action == "filter":
+            detail["bpf"] = clean
+        self.store.audit(actor, "sensor.command", f"{row['site']}/{row['name']}", **detail)
+        what = f"change its capture filter to {clean or 'everything'}" if action == "filter" else action
+        session.store.add_timeline("Sensor", f"Asked sensor {row['name']} to {what}", actor, session.run_id)
+        self._last_command[sensor_id] = {"request": request, "action": action, "at": time.time(), "ok": None,
+                                         "error": None, "by": actor.principal}
+        self._changed()
+        return {"request": request, "sensor": sensor_id, "action": action}
+
+    def _done(self, session: _Session, answer: sensor_link.Done) -> None:
+        request = self._requests.pop(answer.request, None)
+        if request is None or request.get("sensor") != session.sensor_id or "action" not in request:
+            session.rejected += 1
+            return
+        actor = Actor(f"sensor:{session.name}", session.remote)
+        action = str(request["action"])
+        error = safe_text(answer.error) if answer.error else None
+        self.store.audit(actor, "sensor.command_done", f"{session.site}/{session.name}", request=answer.request,
+                         action=action, ok=answer.ok, error=error)
+        session.store.add_timeline("Sensor", f"Sensor {session.name} " + (f"did {action}" if answer.ok else
+                                   f"could not {action}: {error or 'no reason given'}"), actor, session.run_id)
+        last = self._last_command.get(session.sensor_id)
+        if last is not None and last.get("request") == answer.request:
+            last.update(ok=answer.ok, error=error, done_at=time.time())
+        self._changed()
 
     def _renewed_own(self) -> None:
         self.store.audit(SYSTEM, "sensor.console_renew", "", fingerprint=self.authority.fingerprint,
@@ -262,6 +434,7 @@ class SensorHub:
         else:
             state = "offline"
         status = session.status if session is not None else (row.get("status") or {})
+        health, reasons = health_of(row, status, session is not None, time.time())
         if session is not None:
             stats = session.stats
         else:
@@ -282,7 +455,7 @@ class SensorHub:
                 session or row["last_remote"]) else None,
             "run_id": session.run_id if session else row["run_id"],
             "connected_at": session.started if session else None,
-            "software": safe_text(session.software) if session else None,
+            "software": safe_text(session.software if session else (row.get("software") or "")) or None,
             "source": safe_text(session.source) if session else None,
             "capturing": bool(status.get("capturing")),
             # A short run can end before its first heartbeat: its final statistics know its frames.
@@ -295,6 +468,14 @@ class SensorHub:
             "assets": int(stats.get("assets") or 0),
             "learned_version": stats.get("learned_version"),
             "rejected": session.rejected if session else 0,
+            "paused": bool(status.get("paused")),
+            "bpf": safe_text(str(status["bpf"])) if status.get("bpf") else None,
+            "capture_dropped": status.get("capture_dropped") if isinstance(status.get("capture_dropped"), int)
+            else None,
+            "health": health,
+            "health_reasons": reasons,
+            "health_since": row.get("health_since"),
+            "last_command": dict(self._last_command[row["id"]]) if row["id"] in self._last_command else None,
             "fingerprint": row["fingerprint"],
             "cert_expires": row.get("cert_expires"),
             # Renewed, and the sensor has not connected with the new certificate yet.
@@ -514,13 +695,16 @@ class SensorHub:
         try:
             await send(writer, await asyncio.to_thread(self._welcome, session))
             while not writer_task.done():
-                reading = asyncio.create_task(read_message(reader, frozenset({"events", "heartbeat", "renew"}),
+                reading = asyncio.create_task(read_message(reader, frozenset({"events", "heartbeat", "renew", "done"}),
                                                            limit=sensor_link.MAX_FRAME, timeout=IDLE_SECONDS))
                 await asyncio.wait({reading, writer_task}, return_when=asyncio.FIRST_COMPLETED)
                 if not reading.done():
                     reading.cancel()
                     break
                 message = reading.result()
+                if message["type"] == "done":
+                    await asyncio.to_thread(self._done, session, sensor_link.read_done(message))
+                    continue
                 if message["type"] == "renew":
                     answer = await asyncio.to_thread(self._renew, session, sensor_link.read_renew(message))
                     if answer is not None:
@@ -568,6 +752,8 @@ class SensorHub:
                               f"(run {run_id})", actor, run_id)
         last_seq = self.store.sensor_connected(sensor_id, epoch=hello.epoch, session=hello.session, run_id=run_id,
                                                remote=remote, now=time.time())
+        if row.get("software") != hello.software:
+            self.store.sensor_software(sensor_id, hello.software)
         session = _Session(sensor_id, name, site, run_id, remote, hello.software, hello.source, view, writer,
                            asyncio.Queue(), last_seq, expires=expires)
         if fingerprint == row.get("next_fingerprint") and self.store.sensor_switched(sensor_id, fingerprint):
@@ -592,12 +778,13 @@ class SensorHub:
     def _renew(self, session: _Session, csr: str) -> dict[str, Any] | None:
         """Sign a renewal for the sensor on this link, once per link and only near its certificate's end."""
         now = time.time()
-        if session.renewed or session.expires is None or session.expires - now > RENEW_WINDOW_DAYS * DAY:
+        early = session.expires is not None and session.expires - now > RENEW_WINDOW_DAYS * DAY and not session.rotate
+        if session.renewed or session.expires is None or early:
             session.rejected += 1
             logger.warning("ignored a certificate renewal from sensor %s at %s: %s", session.name, session.remote,
                            "asked twice on one link" if session.renewed else "its certificate is not near its end")
             return None
-        session.renewed = True
+        session.renewed, session.rotate = True, False
         try:
             certificate = self.authority.sign(csr, f"{session.name}.{session.site}")
         except PkiError as exc:

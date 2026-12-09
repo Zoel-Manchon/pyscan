@@ -191,6 +191,23 @@ def reset_password(
     _run(data_dir, action)
 
 
+mfa_app = typer.Typer(add_completion=False, no_args_is_help=True, help="Two-factor sign-in of an account.")
+users_app.add_typer(mfa_app, name="mfa")
+
+
+@mfa_app.command("reset")
+def mfa_reset(
+    name: str = typer.Argument(..., help="The account name."), data_dir: Path | None = _data_option()
+) -> None:
+    """Clear an account's second factor (a lost phone), and end its sessions; it sets one up again."""
+
+    def action(store: Any, accounts: Any, actor: Any) -> None:
+        accounts.reset_mfa(_user_id(store, name), actor)
+        _out.print(Text(f"Cleared the second factor of {name.strip().lower()} and signed it out everywhere."))
+
+    _run(data_dir, action)
+
+
 @users_app.command("sign-out")
 def sign_out(name: str = typer.Argument(..., help="The account name."), data_dir: Path | None = _data_option()) -> None:
     """End every session of an account, at once in a running console too."""

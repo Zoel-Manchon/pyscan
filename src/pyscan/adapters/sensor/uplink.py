@@ -40,14 +40,14 @@ from pyscan.adapters.sensor.spool import Spool
 from pyscan.adapters.sensor.wire import LINK_ERRORS, close, describe, read_message, send
 from pyscan.domain import sensor_link
 from pyscan.domain.inventory import Known
-from pyscan.domain.sensor_link import EnrollmentToken, LearnOrder, LinkError, SiteBaseline, Status
+from pyscan.domain.sensor_link import Command, EnrollmentToken, LearnOrder, LinkError, SiteBaseline, Status
 
 CONNECT_SECONDS = 15.0
 HEARTBEAT_SECONDS = 15.0
 ACK_SECONDS = 60.0
 FIRST_DELAY, LAST_DELAY = 1.0, 300.0
 _JITTER = secrets.SystemRandom()
-_FROM_CONSOLE = frozenset({"ack", "baseline", "learn", "renewed", "error"})
+_FROM_CONSOLE = frozenset({"ack", "baseline", "learn", "renewed", "command", "error"})
 DAY = 86_400.0
 
 
@@ -69,6 +69,9 @@ class Controls(Protocol):
     def learn(self, order: LearnOrder) -> None: ...
 
     def status(self, spooled: int, dropped: int) -> Status: ...
+
+    def command(self, order: Command) -> str | None:
+        """Carry out restart, filter, pause or resume; None when done, else why not, in one sentence."""
 
 
 async def enroll(
@@ -145,6 +148,8 @@ class Uplink:
         self._renews = False  # this link's console signs renewals
         self._asked = False  # a renewal was asked for on this link
         self._pending: pki.PrivateKey | None = None  # the key a renewal was asked for
+        self._forced = False  # an administrator asked for a new certificate now
+        self._outbox: list[dict[str, Any]] = []  # answers to commands, sent by the send loop
 
     def _say(self, state: str) -> None:
         if state != self.state:
@@ -190,7 +195,7 @@ class Uplink:
             self.controls.use_known(welcome.known)
             self.spool.ack(welcome.last_seq)
             self.acked = welcome.last_seq
-            self._renews, self._asked, self._pending = welcome.renews, False, None
+            self._renews, self._asked, self._pending, self._outbox = welcome.renews, False, None, []
             self.connected = True
             version = f", baseline version {welcome.baseline.version}" if welcome.baseline else ", no baseline yet"
             self._say(f"Reporting to {self.identity.console} as {welcome.name} at site {welcome.site}{version}")
@@ -209,6 +214,10 @@ class Uplink:
             if receiver.done():
                 receiver.result()  # raises what ended it
                 return
+            while self._outbox:
+                await send(writer, self._outbox.pop(0))
+            if self._forced:
+                await self._maybe_renew(writer)
             now = time.monotonic()
             if now - beat >= self.heartbeat:
                 beat = now
@@ -223,11 +232,12 @@ class Uplink:
             await self._wait_ack(batch[-1][0], receiver)
 
     async def _maybe_renew(self, writer: asyncio.StreamWriter) -> None:
-        """Ask for a new certificate when this one is near its end, once per link."""
+        """Ask for a new certificate when this one is near its end (or an administrator asked), once per link."""
         if not self._renews or self._asked:
             return
         ends = identities.certificate_expires(self.identity)
-        if ends is None or ends - time.time() > sensor_link.RENEW_DAYS * DAY:
+        forced, self._forced = self._forced, False
+        if ends is None or (not forced and ends - time.time() > sensor_link.RENEW_DAYS * DAY):
             return
         self._asked = True
         key = pki.new_key()
@@ -258,6 +268,33 @@ class Uplink:
             return
         if settled:
             self._log(f"Certificate renewed, valid until {_day(pki.expires(certificate))}; the next link uses it")
+
+    def _command(self, message: Mapping[str, Any]) -> None:
+        """An administrator's order: answered with done, whether it worked or not, never raised on."""
+        try:
+            order = sensor_link.read_command(message)
+        except LinkError as exc:
+            request = message.get("request")
+            if isinstance(request, int) and not isinstance(request, bool) and 1 <= request < 2**31:
+                self._outbox.append(sensor_link.done(request, False, f"The command cannot be read: {exc}"))
+            self._log(f"A command from the console cannot be read ({exc}): ignored")
+            return
+        if order.action == "rotate":
+            if not self._renews:
+                self._outbox.append(sensor_link.done(order.request, False,
+                                                     "This console does not renew over the link."))
+                return
+            self._forced, self._asked = True, False
+            self._outbox.append(sensor_link.done(order.request, True))
+            self._log("The console asked for a new certificate now")
+            return
+        try:
+            problem = self.controls.command(order)
+        except Exception as exc:  # the sensor's own failure: said to the console, not raised into the link
+            problem = f"The sensor could not do it: {exc}"
+        self._outbox.append(sensor_link.done(order.request, problem is None, problem))
+        what = f"{order.action} ({order.bpf or 'everything'})" if order.action == "filter" else order.action
+        self._log(f"The console asked to {what}: " + ("done" if problem is None else problem))
 
     async def _wait_ack(self, seq: int, receiver: asyncio.Task[None]) -> None:
         deadline = time.monotonic() + ACK_SECONDS
@@ -295,6 +332,8 @@ class Uplink:
                 self._log(f"Learning for {order.seconds} s, as the console asked")
             elif kind == "renewed":
                 self._renewed(message)
+            elif kind == "command":
+                self._command(message)
             else:
                 raise Refused(sensor_link.read_error(message))
 

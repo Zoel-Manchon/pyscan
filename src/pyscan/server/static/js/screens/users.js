@@ -10,9 +10,9 @@
 // API. A token holds a role up to analyst, never one that scans or manages; it
 // is shown once, may expire, and stops working the moment it is revoked.
 
-import { del, get, on, patch, post } from "../api.js";
+import { del, get, on, patch, post, put } from "../api.js";
 import { roleWord } from "../account.js";
-import { ago, confirm, count, dateTime, empty, field, h, problem, replace, select, toast } from "../dom.js";
+import { ago, confirm, count, dateTime, empty, field, h, problem, replace, segmented, select, toast } from "../dom.js";
 
 const ROLE_ORDER = ["viewer", "operator", "analyst", "engineer", "admin"];
 
@@ -93,6 +93,13 @@ export default {
     const tokenRole = select(tokenRoles.map((r) => [r, roleWord(r)]), "viewer", { id: "token-role" });
     const tokenDays = select(EXPIRY, "90", { id: "token-days" });
     const addToken = h("button", { type: "button" }, "Make the token");
+    const policyBox = h("div");
+    const POLICIES = [["off", "Nobody"], ["managers", "Administrators"], ["everyone", "Everyone"]];
+    const POLICY_WORDS = {
+      off: "Each person may turn on two-factor sign-in for themselves.",
+      managers: "Administrators must set up an authenticator app before they can do anything.",
+      everyone: "Everyone with a password here must set up an authenticator app before they can do anything.",
+    };
 
     root.append(h("div", { class: "grid-main-side" },
       h("div", { class: "stack" },
@@ -118,6 +125,9 @@ export default {
             h("label", { class: "field" }, h("span", {}, "Role"), tokenRole),
             h("label", { class: "field" }, h("span", {}, "Lasts"), tokenDays),
             h("div", { class: "row" }, addToken))),
+        h("section", { class: "plate", "aria-labelledby": "users-mfa" },
+          h("div", { class: "plate-head" }, h("h3", { id: "users-mfa" }, "Two-factor sign-in")),
+          h("div", { class: "stack" }, h("p", { class: "muted" }, "An authenticator app's six-digit code after the password. Accounts that sign in through the identity provider use its own."), policyBox)),
         h("section", { class: "plate", "aria-labelledby": "users-roles" },
           h("div", { class: "plate-head" }, h("h3", { id: "users-roles" }, "Roles")),
           h("dl", { class: "facts roles" },
@@ -143,6 +153,9 @@ export default {
     function stateText(u) {
       if (u.disabled_at) return h("span", { class: "error-text" }, `Disabled ${dateTime(u.disabled_at)} UTC${u.disabled_by ? ` by ${u.disabled_by}` : ""}`);
       if (u.must_change) return h("span", { class: "muted" }, "Has not chosen a password yet");
+      if (u.source === "local" && view.policy !== "off" && !u.mfa && (view.policy === "everyone" || u.role === "admin")) {
+        return h("span", { class: "muted" }, "Has not set up two-factor sign-in yet");
+      }
       return u.signed_in ? `Signed in (${count(u.signed_in)})` : "Enabled";
     }
 
@@ -170,11 +183,12 @@ export default {
             h("span", { class: "alarm-route", id: about }, u.name, mine ? h("span", { class: "muted" }, " (you)") : null),
             u.display && u.display !== u.name ? h("div", { class: "hint" }, u.display) : null),
           h("td", {}, roleCell(u, about)),
-          h("td", {}, u.source === "sso" ? "Identity provider" : "Password"),
+          h("td", {}, u.source === "sso" ? "Identity provider" : u.mfa ? "Password and code" : "Password"),
           h("td", { title: u.last_login ? `${dateTime(u.last_login)} UTC` : "" }, u.last_login ? ago(u.last_login) : "Never"),
           h("td", {}, stateText(u)),
           h("td", { class: "row-actions" },
             u.source === "local" ? h("button", { type: "button", class: "small", "aria-describedby": about, dataset: { focus: `reset-${u.id}` }, onclick: () => reset(u) }, "Reset password") : null,
+            u.source === "local" && u.mfa ? h("button", { type: "button", class: "small quiet", "aria-describedby": about, dataset: { focus: `mfa-${u.id}` }, onclick: () => resetMfa(u) }, "Reset two-factor") : null,
             u.signed_in && !mine ? h("button", { type: "button", class: "small quiet", "aria-describedby": about, dataset: { focus: `out-${u.id}` }, onclick: () => signOutEverywhere(u) }, "Sign out") : null,
             h("button", { type: "button", class: "small quiet", "aria-describedby": about, dataset: { focus: `toggle-${u.id}` }, onclick: () => setDisabled(u, !u.disabled_at) }, u.disabled_at ? "Enable" : "Disable")));
       });
@@ -216,9 +230,45 @@ export default {
         h("tbody", {}, rows))));
     }
 
+    function drawPolicy() {
+      const hint = h("p", { class: "hint" }, POLICY_WORDS[view.policy] ?? "");
+      replace(policyBox,
+        h("div", { class: "field" }, h("span", { id: "mfa-policy-label" }, "Required of"),
+          segmented(POLICIES, view.policy, setPolicy, "Two-factor sign-in required of")),
+        hint);
+    }
+
+    async function setPolicy(policy) {
+      try {
+        ({ policy: view.policy } = await put("/mfa/policy", { policy }));
+        toast(policy === "off" ? "Two-factor sign-in is up to each person." : `Two-factor sign-in is required of ${policy === "everyone" ? "everyone" : "administrators"}.`);
+      } catch (error) {
+        problem(error);
+      }
+      drawPolicy();
+      draw();
+    }
+
+    async function resetMfa(u) {
+      const ok = await confirm({
+        title: `Reset ${u.name}'s two-factor sign-in?`,
+        body: h("p", {}, `For a lost phone. ${u.name}'s authenticator app and recovery codes stop working, and any session they have open ends now. They sign in with their password and set it up again.`),
+        confirmLabel: "Reset two-factor",
+      });
+      if (!ok) return;
+      try {
+        await post(`/users/${u.id}/mfa/reset`);
+        toast(`${u.name}'s two-factor sign-in is reset.`);
+      } catch (error) {
+        problem(error);
+      }
+      load();
+    }
+
     async function load() {
       try {
-        [view.users, view.tokens] = await Promise.all([get("/users"), get("/tokens")]);
+        [view.users, view.tokens, { policy: view.policy }] = await Promise.all([get("/users"), get("/tokens"), get("/mfa/policy")]);
+        drawPolicy();
         draw();
         drawTokens();
       } catch (error) {

@@ -13,6 +13,11 @@ days, three kinds of data are kept; each is optional:
 The purge runs a few minutes after start and every six hours, and when an
 administrator asks. Each setting change and each purge that removes anything
 is audited, and the purge's own entry is written after it, so it survives.
+
+The audit log is a hash chain (see `auditchain`). Its head, the newest hash,
+can be sent to the SIEM after each purge and once a day, when an
+administrator turns that on: then a rewrite of the chain on this computer's
+disk disagrees with a head someone else already holds.
 """
 
 from __future__ import annotations
@@ -20,8 +25,11 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
+from pyscan.domain.ot_detect import Alert, Severity
+from pyscan.server import auditchain
 from pyscan.server.captures import CaptureLibrary
 from pyscan.server.errors import EngineError, NotFound
 from pyscan.server.events import EventBus
@@ -35,12 +43,15 @@ WORDS = {"work_days": "closed alarms and other finished work", "audit_days": "th
          "capture_days": "captures the console made"}
 FIRST_PURGE_SECONDS = 300.0
 PURGE_EVERY_SECONDS = 6 * 3600.0
+HEAD_EXPORT = "audit.head_export"  # setting: whether the chain's head goes to the SIEM
+HEAD_LAST = "audit.head_last"  # setting: the last head sent, and when
 
 
 class Maintenance:
     def __init__(self, store: Store, captures: CaptureLibrary, bus: EventBus | None = None,
-                 folder: str | None = None) -> None:
+                 folder: str | None = None, siem: Callable[[Alert], int] | None = None) -> None:
         self._store = store
+        self._siem = siem  # submits one event to every SIEM destination; returns how many took it
         self._folder = folder  # shown only where the person at the keyboard owns the files
         self._captures = captures
         self._bus = bus
@@ -89,8 +100,49 @@ class Maintenance:
             self._store.set_setting("retention_last", {"at": now, "by": actor.principal, **counts})
             if removed:
                 self._store.audit(actor, "retention.purge", "", **counts)
+        if counts.get("audit"):
+            self.export_head("purge")
         self._publish()
         return {"removed": removed, **counts}
+
+    # -- the audit chain ------------------------------------------------------------------
+    def chain(self) -> Row:
+        """Walk the whole chain now: whether it holds, its head, and the first broken row if not."""
+        result = auditchain.verify(self._store.audit_chain(), self._store.audit_anchor())
+        last = self._store.get_setting(HEAD_LAST, None)
+        return {**result, "anchor": self._store.audit_anchor(), "export": bool(self._store.get_setting(HEAD_EXPORT,
+                False)), "last_export": last if isinstance(last, dict) else None, "siem": self._siem is not None}
+
+    def set_head_export(self, enabled: bool, actor: Actor) -> Row:
+        self._store.set_setting(HEAD_EXPORT, bool(enabled))
+        self._store.audit(actor, "audit.head_export", "on" if enabled else "off")
+        if enabled:
+            self.export_head("enabled")
+        self._publish()
+        return self.chain()
+
+    def export_head(self, reason: str, now: float | None = None) -> bool:
+        """Send the chain's head to the SIEM, if that is turned on; True when at least one destination took it."""
+        if self._siem is None or not self._store.get_setting(HEAD_EXPORT, False):
+            return False
+        head = self._store.audit_head()
+        if head is None or not head.get("hash"):
+            return False
+        now = time.time() if now is None else now
+        event = Alert(ts=now, severity=Severity.INFO, src="pyscan", dst="-", protocol="audit",
+                      summary=f"Audit chain head: row {head['id']}, sha256 {head['hash']}",
+                      technique="", action="Keep this event: it lets an auditor check the console's audit log "
+                      f"has not been rewritten ({reason})", key=("audit-head", str(head["id"]), str(head["hash"])))
+        taken = self._siem(event)
+        self._store.set_setting(HEAD_LAST, {"at": now, "id": head["id"], "hash": head["hash"], "reason": reason,
+                                            "destinations": taken})
+        return taken > 0
+
+    def _daily_head(self, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        last = self._store.get_setting(HEAD_LAST, None)
+        if not isinstance(last, dict) or now - float(last.get("at") or 0) >= DAY:
+            self.export_head("daily", now)
 
     # -- what the display shows -----------------------------------------------------------
     def status(self) -> Row:
@@ -117,6 +169,7 @@ class Maintenance:
             wait = PURGE_EVERY_SECONDS
             try:
                 self.purge()
+                self._daily_head()
             except Exception:  # pragma: no cover - a purge that fails is tried again next time
                 logger.exception("the retention purge failed; it runs again in %s hours", PURGE_EVERY_SECONDS / 3600)
 

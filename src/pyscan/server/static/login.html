@@ -28,6 +28,12 @@
         <input id="signin-password" name="password" type="password" autocomplete="current-password" maxlength="1024"
                required>
       </label>
+      <label class="field" id="signin-code-field" hidden>
+        <span>Code from your authenticator app</span>
+        <input id="signin-code" name="code" autocomplete="one-time-code" inputmode="numeric" spellcheck="false"
+               maxlength="32" aria-describedby="signin-code-hint">
+        <span class="hint" id="signin-code-hint">Six digits, or one of your recovery codes.</span>
+      </label>
       <p class="error-text" id="signin-message" role="alert"></p>
       <button class="primary" type="submit">Sign in</button>
       <div class="signin-sso" id="signin-sso" hidden>

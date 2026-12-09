@@ -127,11 +127,13 @@ class SiemHub:
             forwarder.close(wait=False)
 
     # -- forwarding ---------------------------------------------------------
-    def submit(self, alert: Alert) -> None:
+    def submit(self, alert: Alert) -> int:
+        """Queue an alert for every enabled destination; returns how many there are."""
         with self._lock:
             forwarders = list(self._forwarders.values())
         for forwarder in forwarders:
             forwarder.submit(alert)
+        return len(forwarders)
 
     def test(self, url: str, fmt: Format | None, actor: Actor) -> dict[str, Any]:
         """Send one sample event and report exactly what was sent (blocking, a few seconds at most)."""

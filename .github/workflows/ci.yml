@@ -178,11 +178,48 @@ jobs:
           Get-Content (Join-Path $data "pyscan.log") -ErrorAction SilentlyContinue
           if ($run.ExitCode -ne 0) { throw "pyscan.exe --self-test exited $($run.ExitCode)" }
 
+      - name: SBOM of the Python side (CycloneDX)
+        # Every package in the environment pyscan.exe was frozen from, with its
+        # version and licence: what an auditor asks "what is inside?" of.
+        run: |
+          pip install "cyclonedx-bom>=4,<6"
+          mkdir -p dist/provenance
+          cyclonedx-py environment --of JSON -o dist/provenance/pyscan-python.cdx.json
+
+      - name: SBOM of the Rust capture core (CycloneDX)
+        run: |
+          cargo install cargo-cyclonedx --locked --version "^0.5"
+          cargo cyclonedx --manifest-path rust/pyscan_capture/Cargo.toml --format json --override-filename pyscan-capture.cdx
+          mv rust/pyscan_capture/pyscan-capture.cdx.json dist/provenance/pyscan-capture-rust.cdx.json
+
+      - name: Sign (hook; off unless PYSCAN_SIGNING is on)
+        # pyscan signs nothing itself: packaging/sign.sh is where a release
+        # pipeline puts its own key. It runs before the checksums are taken.
+        if: ${{ vars.PYSCAN_SIGNING == 'on' }}
+        run: bash packaging/sign.sh dist
+
+      - name: SHA-256 of every file shipped
+        # One line per file, in sha256sum's own format, so `sha256sum -c`
+        # (or the PowerShell loop in the README) checks a download.
+        run: |
+          cd dist
+          find pyscan provenance -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > provenance/SHA256SUMS
+          head -n 5 provenance/SHA256SUMS
+          wc -l provenance/SHA256SUMS
+
       - name: Upload pyscan.exe, unsigned
         uses: actions/upload-artifact@v4
         with:
           name: pyscan-windows-unsigned
           path: dist/pyscan/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload its SBOMs and checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: pyscan-windows-provenance
+          path: dist/provenance/
           if-no-files-found: error
           retention-days: 14
 
@@ -227,6 +264,20 @@ jobs:
           pip install build twine
           python -m build
           twine check dist/*
+
+      - name: SHA-256 of the wheel and sdist
+        run: |
+          cd dist
+          sha256sum *.whl *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload the wheel, sdist and checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: pyscan-python-package
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Install the built wheel and smoke-test the CLI
         run: |
