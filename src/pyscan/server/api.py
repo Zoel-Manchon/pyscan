@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import hmac
 import html
+import sqlite3
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -323,7 +324,10 @@ def build_app(engine: Engine, auth: Authenticator) -> FastAPI:
             # The forwarders count on their own threads; this turns a change into an event.
             while True:
                 await asyncio.sleep(SIEM_POLL_SECONDS)
-                engine.siem.publish()
+                try:
+                    engine.siem.publish()
+                except sqlite3.ProgrammingError:
+                    return  # the engine was closed before this app's lifespan ended
 
         task = asyncio.create_task(watch_siem())
         try:
