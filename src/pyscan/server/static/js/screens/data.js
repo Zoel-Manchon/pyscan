@@ -170,7 +170,7 @@ export default {
       replace(chain,
         c.ok ? h("p", {}, h("b", {}, "The chain holds. "), `${count(c.checked)} ${c.checked === 1 ? "row" : "rows"} checked${c.anchored ? `, from the anchor left by the purge through row ${c.anchor.id}` : ""}.`)
           : h("p", { class: "error-text", role: "alert" }, h("b", {}, `The chain breaks at row ${c.broken_at}. `), `${c.reason}. The ${count(c.checked)} rows before it hold. Someone changed the audit log outside pyscan: keep a copy of the database for an investigation.`),
-        c.head ? h("dl", { class: "facts" }, h("dt", {}, "Head"), h("dd", {}, h("code", { class: "hash" }, `row ${c.head_id}, sha256 ${c.head}`))) : null,
+        c.ok && c.head_id ? h("dl", { class: "facts" }, h("dt", {}, "Head"), h("dd", {}, h("code", { class: "hash" }, `row ${c.head_id}, sha256 ${c.head}`))) : null,
         h("p", { class: "muted" }, "Each entry carries a hash over the one before it, so an entry changed, removed or slipped in shows here. From the command line: pyscan data verify-audit."),
         c.siem ? h("p", { class: "hint" }, c.export ? `The head goes to every SIEM destination after each purge and once a day. ${sent}` : "Sending the head to the SIEM each day lets someone else hold proof of what the log said.") : null,
         h("div", { class: "row" }, check, c.siem ? exporting : null));
