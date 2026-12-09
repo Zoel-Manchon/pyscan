@@ -81,8 +81,11 @@ LATEST = 1e11  # no frame is stamped after the year 5000
 LEARN_SECONDS = (10, 7 * 24 * 3600)  # the shortest and longest learning a console may ask for
 RENEW_DAYS = 60  # a sensor asks for a new certificate when its own has this many days left
 
-SENSOR_MESSAGES = frozenset({"enroll", "hello", "events", "heartbeat", "renew"})
-CONSOLE_MESSAGES = frozenset({"enrolled", "welcome", "ack", "baseline", "learn", "renewed", "error"})
+SENSOR_MESSAGES = frozenset({"enroll", "hello", "events", "heartbeat", "renew", "done"})
+CONSOLE_MESSAGES = frozenset({"enrolled", "welcome", "ack", "baseline", "learn", "renewed", "command", "error"})
+# What an administrator may ask of a sensor over the link: each one confirmed and audited at the console.
+COMMANDS = frozenset({"restart", "rotate", "filter", "pause", "resume"})
+MAX_BPF = 500
 ITEM_KINDS = ("alert", "asset", "change", "stats", "learned")
 CATEGORIES = frozenset({"rule", "deviation", "asset"})
 ENROLLMENT_PREFIX = "pyscan1."
@@ -480,10 +483,21 @@ class Status:
     dropped: int  # items the spool let go because it was full
     learning: int | None = None  # seconds of learning left, when learning
     error: str | None = None  # why it is not capturing, when it is not
+    capture_dropped: int | None = None  # frames the capture itself lost, when the backend says
+    paused: bool = False  # an administrator paused capture
+    bpf: str | None = None  # the capture filter in use
 
     def to_json(self) -> dict[str, Any]:
-        return {"capturing": self.capturing, "frames": self.frames, "spooled": self.spooled,
-                "dropped": self.dropped, "learning": self.learning, "error": self.error}
+        out: dict[str, Any] = {"capturing": self.capturing, "frames": self.frames, "spooled": self.spooled,
+                               "dropped": self.dropped, "learning": self.learning, "error": self.error}
+        # Sent only when set, so an older console that reads strictly is not handed fields it never knew.
+        if self.capture_dropped is not None:
+            out["capture_dropped"] = self.capture_dropped
+        if self.paused:
+            out["paused"] = True
+        if self.bpf:
+            out["bpf"] = self.bpf
+        return out
 
 
 def heartbeat(status: Status) -> dict[str, Any]:
@@ -499,7 +513,58 @@ def read_heartbeat(message: Mapping[str, Any]) -> Status:
         dropped=_int(status, "dropped"),
         learning=_maybe_int(status, "learning", 0, LEARN_SECONDS[1]),
         error=_maybe_text(status, "error", 300),
+        capture_dropped=_maybe_int(status, "capture_dropped"),
+        paused=status.get("paused") is True,
+        bpf=_maybe_bpf(status, "bpf"),
     )
+
+
+def valid_bpf(text: object) -> str:
+    """A capture filter as text: printable ASCII, bounded. libpcap compiles it; this keeps it a single line."""
+    if not isinstance(text, str) or len(text) > MAX_BPF or any(not 0x20 <= ord(ch) < 0x7F for ch in text):
+        raise LinkError(f"A capture filter is one line of printable ASCII, up to {MAX_BPF} characters.")
+    return text.strip()
+
+
+def _maybe_bpf(data: Mapping[str, Any], key: str) -> str | None:
+    return None if data.get(key) is None else valid_bpf(data.get(key))
+
+
+@dataclass(frozen=True, slots=True)
+class Command:
+    request: int
+    action: str
+    bpf: str | None = None  # the new filter, for "filter"; empty means capture everything
+
+
+def command(request: int, action: str, bpf: str | None = None) -> dict[str, Any]:
+    message: dict[str, Any] = {"type": "command", "request": request, "action": action}
+    if action == "filter":
+        message["bpf"] = bpf or ""
+    return message
+
+
+def read_command(message: Mapping[str, Any]) -> Command:
+    action = message.get("action")
+    if not isinstance(action, str) or action not in COMMANDS:
+        raise LinkError(f"A command is one of {', '.join(sorted(COMMANDS))}.")
+    bpf = valid_bpf(message.get("bpf")) if action == "filter" else None
+    return Command(_int(message, "request", 1, 2**31), action, bpf)
+
+
+@dataclass(frozen=True, slots=True)
+class Done:
+    request: int
+    ok: bool
+    error: str | None = None
+
+
+def done(request: int, ok: bool, error_text: str | None = None) -> dict[str, Any]:
+    return {"type": "done", "request": request, "ok": ok, "error": error_text[:300] if error_text else None}
+
+
+def read_done(message: Mapping[str, Any]) -> Done:
+    return Done(_int(message, "request", 1, 2**31), _bool(message, "ok"), _maybe_text(message, "error", 300))
 
 
 @dataclass(frozen=True, slots=True)

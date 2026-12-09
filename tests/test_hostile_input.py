@@ -168,6 +168,40 @@ def test_the_sensor_link_refuses_hostile_frames_with_its_own_error_only():
             sensor_link.read_ack(sensor_link.decode(body, frozenset({"ack"})))
 
 
+def test_fleet_messages_refuse_hostile_bodies_with_their_own_error_only():
+    """The console's command, the sensor's answer and the richer heartbeat: every mutation reads or is refused."""
+    rng = random.Random(0xF1EE7)
+    samples = [
+        (sensor_link.command(3, "filter", "tcp port 502"), "command", sensor_link.read_command),
+        (sensor_link.command(4, "pause"), "command", sensor_link.read_command),
+        (sensor_link.done(3, False, "no such interface"), "done", sensor_link.read_done),
+        (sensor_link.heartbeat(sensor_link.Status(True, 10, 0, 0, capture_dropped=2, paused=True, bpf="udp")),
+         "heartbeat", sensor_link.read_heartbeat),
+    ]
+    for message, kind, reader in samples:
+        good = sensor_link.encode(message)[sensor_link.HEADER.size :]
+        assert reader(sensor_link.decode(good, frozenset({kind}))) is not None
+        bodies = [good[:cut] for cut in range(len(good))]
+        bodies += _mutations(good, rng, 300)
+        bodies += [rng.randbytes(rng.randrange(1, 200)) for _ in range(200)]
+        for body in bodies:
+            with contextlib.suppress(sensor_link.LinkError):
+                reader(sensor_link.decode(body, frozenset({kind})))
+    for hostile in ({"type": "command", "request": 1, "action": "filter", "bpf": "tcp\x00"},
+                    {"type": "command", "request": 1, "action": "filter", "bpf": "a" * 501},
+                    {"type": "command", "request": 1, "action": "filter", "bpf": "port 1\nrm"},
+                    {"type": "command", "request": 1, "action": "format-disk"},
+                    {"type": "command", "request": True, "action": "pause"},
+                    {"type": "command", "request": 0, "action": "pause"},
+                    {"type": "done", "request": 1, "ok": "yes"},
+                    {"type": "heartbeat", "status": {"capturing": True, "frames": 1, "spooled": 0, "dropped": 0,
+                                                     "capture_dropped": -1}}):
+        reader = {"command": sensor_link.read_command, "done": sensor_link.read_done,
+                  "heartbeat": sensor_link.read_heartbeat}[str(hostile["type"])]
+        with pytest.raises(sensor_link.LinkError):
+            reader(hostile)
+
+
 def test_a_feed_refuses_bombs_and_garbage_with_its_own_error_only():
     bomb = gzip.compress(b"\x00" * (4 * 1024**2))
     with pytest.raises(vulns.FeedError):

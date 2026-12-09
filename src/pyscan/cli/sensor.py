@@ -156,7 +156,8 @@ def run(
         raise typer.BadParameter(str(exc)) from exc
     source, described = _source(replay, speed, iface, bpf, backend)
     baseline, known = identities.load_cache(identity)
-    service = SensorService(spool, min_severity=min_severity, baseline=baseline, known=known, hmi=hmi, plcs=plcs)
+    service = SensorService(spool, min_severity=min_severity, baseline=baseline, known=known, hmi=hmi, plcs=plcs,
+                            bpf=bpf, reopens=replay is None)
     stop = threading.Event()
     finished = threading.Event()
 
@@ -175,7 +176,32 @@ def run(
             while not uplink.connected and time.monotonic() < deadline and not stop.is_set():
                 time.sleep(0.05)
                 yield None
-        yield from source
+        yield from controlled(source)
+
+    def controlled(first: Iterator[tuple[float, int, bytes] | None]) -> Iterator[tuple[float, int, bytes] | None]:
+        """The frames, as an administrator has the capture: paused frames are let go, and a restart or a new
+        filter reopens it. A filter the capture will not take leaves the one before in place, and says so."""
+        current = first
+        while True:
+            for frame in current:
+                if service.restart.is_set():
+                    break
+                yield None if service.paused else frame
+            else:
+                return
+            service.restart.clear()
+            close = getattr(current, "close", None)
+            if callable(close):
+                close()
+            try:
+                current, _ = _source(None, speed, iface, service.bpf, backend)
+                service.error = None
+                _log(f"Capture reopened{f' with filter {service.bpf}' if service.bpf else ''}")
+            except (typer.BadParameter, OSError, ValueError) as exc:
+                service.error = f"The capture could not be reopened ({exc}); keeping the filter before"
+                _log(service.error)
+                service.bpf = bpf
+                current, _ = _source(None, speed, iface, bpf, backend)
 
     def watch() -> None:
         try:

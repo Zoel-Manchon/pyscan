@@ -9,7 +9,7 @@
 // errors are its own words: text, and nothing else.
 
 import { del, get, on, post } from "../api.js";
-import { ago, confirm, count, dateTime, empty, field, h, plural, problem, replace, toast } from "../dom.js";
+import { ago, confirm, count, dateTime, empty, field, h, plural, problem, replace, select, toast } from "../dom.js";
 
 const DAY = 86400;
 const RENEW_DAYS = 60; // a sensor asks for a new certificate this close to its end
@@ -43,6 +43,29 @@ const STATE = {
   offline: ["◇", "Offline", "Not reporting: what it finds waits in its spool until the link is back."],
   revoked: ["⊘", "Revoked", "Cut off: the console refuses its certificate."],
 };
+
+// Health, worst first: what an operator looks at in a fleet.
+const HEALTH = {
+  silent: ["✕", "Silent", 0],
+  degraded: ["▲", "Degraded", 1],
+  ok: ["✓", "OK", 2],
+  waiting: ["◌", "Waiting", 3],
+  revoked: ["⊘", "Revoked", 4],
+};
+
+function healthBadge(s) {
+  const [shape, word] = HEALTH[s.health] ?? ["?", s.health ?? ""];
+  return h("span", { class: `sensor-health ${s.health ?? ""}`, title: (s.health_reasons ?? []).join("; ") || word },
+    h("span", { class: "sensor-shape", "aria-hidden": "true" }, shape), word);
+}
+
+const ACTIONS = [
+  ["restart", "Restart the capture"],
+  ["filter", "Change the capture filter"],
+  ["pause", "Pause the capture"],
+  ["resume", "Resume the capture"],
+  ["rotate", "Give it a new certificate now"],
+];
 
 function stateBadge(state) {
   const [shape, word, hint] = STATE[state] ?? ["?", state, ""];
@@ -106,6 +129,9 @@ export default {
     // -- the parts, built once and filled by draw() ------------------------------
     const list = h("div");
     const tally = h("span", { class: "muted" });
+    const siteFilter = h("select", { id: "fleet-site", class: "small-select", "aria-label": "Show the sensors of" });
+    const sortBy = select([["health", "Worst health first"], ["name", "By site and name"]], "health", { id: "fleet-sort", class: "small-select", "aria-label": "Order the sensors" });
+    const fleetBar = h("div", { class: "row" }, siteFilter, sortBy);
     const pending = h("div");
     const listener = h("div");
     const name = h("input", { id: "sensor-name", maxlength: "64", placeholder: "e.g. line-2-span", autocomplete: "off", spellcheck: "false" });
@@ -117,7 +143,7 @@ export default {
     const layout = h("div", { class: "grid-main-side" },
       h("div", { class: "stack" },
         h("section", { class: "plate", "aria-labelledby": "sensors-list" },
-          h("div", { class: "plate-head" }, h("h3", { id: "sensors-list" }, "Sensors"), tally), list),
+          h("div", { class: "plate-head" }, h("h3", { id: "sensors-list" }, "Sensors"), tally), fleetBar, list),
         h("section", { class: "plate", "aria-labelledby": "sensors-pending" },
           h("div", { class: "plate-head" }, h("h3", { id: "sensors-pending" }, "Tokens waiting to be used"),
             h("span", { class: "muted" }, "Each works once, within an hour")),
@@ -142,6 +168,7 @@ export default {
       replace(figures,
         h("div", {}, h("span", { class: "figure" }, count(sensors.length)), h("span", { class: "label" }, "Enrolled")),
         h("div", {}, h("span", { class: "figure" }, count(connected)), h("span", { class: "label" }, "Reporting")),
+        h("div", {}, h("span", { class: "figure" }, count(sensors.filter((s) => s.health === "silent" || s.health === "degraded").length)), h("span", { class: "label" }, "Need a look")),
         h("div", {}, h("span", { class: "figure" }, count(remote)), h("span", { class: "label" }, remote === 1 ? "Other site" : "Other sites")));
     }
 
@@ -177,16 +204,17 @@ export default {
       const about = `sensor-${first.id}-name`;
       const row = { sensor: first, shape: null };
       const stateCell = h("td");
+      const healthCell = h("td");
       const activityCell = h("td");
       const framesCell = h("td", { class: "num" });
       const alarmsCell = h("td", { class: "num" });
       const waitingCell = h("td", { class: "num" });
       const actionsCell = h("td", { class: "row-actions" });
-      const notesCell = h("td", { colspan: "7" });
+      const notesCell = h("td", { colspan: "8" });
       const alarmsButton = h("button", { type: "button", class: "quiet", dataset: { focus: `alarms-${first.id}` },
         onclick: () => navigate("monitor", { site: row.sensor.site }) });
       row.nodes = [
-        h("tr", {}, stateCell,
+        h("tr", {}, stateCell, healthCell,
           h("td", {}, h("span", { class: "alarm-route", id: about }, first.name), first.hostname ? h("div", { class: "hint" }, first.hostname) : null),
           h("td", {}, first.site), activityCell, framesCell, alarmsCell, waitingCell, actionsCell),
         h("tr", { class: "detail-row", hidden: true }, h("td", {}), notesCell),
@@ -200,9 +228,11 @@ export default {
           replace(stateCell, stateBadge(s.state));
           replace(actionsCell, s.state === "revoked" ? null : [
             live ? h("button", { type: "button", class: "small", "aria-describedby": about, dataset: { focus: `learn-${s.id}`, needs: "configure" }, onclick: (event) => learn(row.sensor, event.currentTarget) }, "Learn") : null,
+            live ? h("button", { type: "button", class: "small quiet", "aria-describedby": about, dataset: { focus: `control-${s.id}`, needs: "manage" }, onclick: (event) => control(row.sensor, event.currentTarget) }, "Control") : null,
             h("button", { type: "button", class: "small quiet", "aria-describedby": about, dataset: { focus: `revoke-${s.id}`, needs: "manage" }, onclick: (event) => revoke(row.sensor, event.currentTarget) }, "Revoke"),
           ]);
         }
+        replace(healthCell, healthBadge(s));
         activityCell.textContent = activity(s);
         framesCell.textContent = count(s.frames);
         if (s.alerts) {
@@ -220,6 +250,14 @@ export default {
           s.rejected ? h("div", { class: "error-text" }, `${plural(s.rejected, "item")} it sent failed the console's checks and were not kept.`) : null,
           live && s.source ? h("div", { class: "muted" }, `Watching ${s.source}${s.remote ? `, from ${s.remote}` : ""}${s.software ? `, pyscan ${s.software}` : ""}`) : null,
           certificateNote(s),
+          (s.health === "silent" || s.health === "degraded") && s.health_reasons?.length
+            ? h("div", { class: "error-text" }, `${HEALTH[s.health][1]}: ${s.health_reasons.join("; ")}.`) : null,
+          s.bpf ? h("div", { class: "muted" }, `Capture filter: ${s.bpf}`) : null,
+          s.capture_dropped ? h("div", { class: "muted" }, `The capture lost ${plural(s.capture_dropped, "frame")}.`) : null,
+          !live && s.software ? h("div", { class: "muted" }, `pyscan ${s.software}`) : null,
+          s.last_command ? h("div", { class: s.last_command.ok === false ? "error-text" : "muted" },
+            `Asked to ${s.last_command.action} by ${s.last_command.by} ${ago(s.last_command.at)}: `
+            + (s.last_command.ok === null ? "waiting for the sensor's answer" : s.last_command.ok ? "done" : (s.last_command.error ?? "it could not"))) : null,
         ].filter(Boolean);
         replace(notesCell, notes);
         row.nodes[1].hidden = !notes.length;
@@ -227,8 +265,21 @@ export default {
       return row;
     }
 
+    function fleet() {
+      const sites = [...new Set(view.data.sensors.map((s) => s.site))].sort();
+      const chosen = sites.includes(siteFilter.value) ? siteFilter.value : "";
+      replace(siteFilter, select([["", "Every site"], ...sites.map((x) => [x, x])], chosen).childNodes);
+      siteFilter.value = chosen;
+      siteFilter.hidden = sites.length < 2;
+      const shown = view.data.sensors.filter((s) => !chosen || s.site === chosen);
+      const byName = (a, b) => a.site.localeCompare(b.site) || a.name.localeCompare(b.name);
+      return sortBy.value === "health"
+        ? [...shown].sort((a, b) => ((HEALTH[a.health]?.[2] ?? 9) - (HEALTH[b.health]?.[2] ?? 9)) || byName(a, b))
+        : [...shown].sort(byName);
+    }
+
     function drawList() {
-      const sensors = view.data.sensors;
+      const sensors = fleet();
       const live = sensors.filter((s) => s.state !== "revoked").length;
       tally.textContent = sensors.length ? plural(live, "sensor") : "";
       if (!sensors.length) {
@@ -246,8 +297,8 @@ export default {
         kept.forEach(([id, row]) => rows.set(id, row));
         replace(list, h("div", { class: "table-wrap" }, h("table", {},
           h("caption", { class: "visually-hidden" }, "Sensors"),
-          h("thead", {}, h("tr", {}, ["State", "Sensor", "Site", "Activity", "Frames", "Alarms", "Waiting", ""].map((label, i) =>
-            h("th", { scope: "col", class: i >= 4 && i <= 6 ? "num" : "", title: label === "Waiting" ? "Items waiting in the sensor's spool" : undefined }, label)))),
+          h("thead", {}, h("tr", {}, ["State", "Health", "Sensor", "Site", "Activity", "Frames", "Alarms", "Waiting", ""].map((label, i) =>
+            h("th", { scope: "col", class: i >= 5 && i <= 7 ? "num" : "", title: label === "Waiting" ? "Items waiting in the sensor's spool" : undefined }, label)))),
           h("tbody", {}, kept.map(([, row]) => row.nodes)))));
       }
       for (const s of sensors) rows.get(s.id).update(s);
@@ -393,6 +444,43 @@ export default {
     }
 
     // -- one sensor --------------------------------------------------------------------
+    async function control(sensor, button) {
+      const action = select(ACTIONS, "restart", { id: "control-action" });
+      const bpf = h("input", { id: "control-bpf", maxlength: "500", spellcheck: "false", autocomplete: "off", value: sensor.bpf ?? "", placeholder: "e.g. tcp port 502 or udp port 20000" });
+      const bpfField = field("Capture filter (BPF)", bpf, "Empty captures everything. The sensor keeps its old filter if libpcap refuses the new one.");
+      const showBpf = () => { bpfField.hidden = action.value !== "filter"; };
+      action.addEventListener("change", showBpf);
+      showBpf();
+      const chosen = await confirm({
+        title: `Control ${sensor.name}`,
+        body: h("div", { class: "stack" }, h("label", { class: "field" }, h("span", {}, "Ask the sensor to"), action), bpfField,
+          h("p", { class: "hint" }, "The order goes over the sensor's own link. You confirm it on the next step, and the audit log records it and the sensor's answer.")),
+        confirmLabel: "Next",
+      });
+      if (!chosen) return;
+      button.disabled = true;
+      try {
+        const done = await confirmed(`/sensors/${sensor.id}/command`, { action: action.value, bpf: action.value === "filter" ? bpf.value.trim() : null }, (plan) => confirm({
+          title: `${plan.words}?`,
+          body: [
+            h("p", {}, `Sensor ${plan.sensor} at site ${plan.site}.`),
+            plan.what === "filter" ? h("p", {}, `From ${plan.current_bpf || "everything"} to ${plan.bpf || "everything"}.`) : null,
+            plan.what === "pause" ? h("p", { class: "error-text" }, "Nothing on its wire is watched until you resume it.") : null,
+            h("p", { class: "hint" }, "The audit log records who asked, and what the sensor answered."),
+          ],
+          confirmLabel: ACTIONS.find(([key]) => key === plan.what)?.[1] ?? "Send",
+        }));
+        if (done) {
+          toast(`Asked ${sensor.name} to ${done.action}.`);
+          await load();
+        }
+      } catch (error) {
+        problem(error);
+      } finally {
+        button.disabled = false;
+      }
+    }
+
     async function revoke(sensor, button) {
       button.disabled = true;
       try {
@@ -458,6 +546,8 @@ export default {
         load();
       }, 1000);
     };
+    siteFilter.addEventListener("change", () => { rowKey = ""; drawList(); });
+    sortBy.addEventListener("change", () => { rowKey = ""; drawList(); });
     offs.push(
       on("sensors", later),
       on("run", (event) => {

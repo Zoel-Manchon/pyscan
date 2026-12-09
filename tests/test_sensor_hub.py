@@ -576,3 +576,105 @@ def _free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         return int(probe.getsockname()[1])
+
+
+# -- the fleet: remote commands and health ----------------------------------------------------
+def test_remote_commands_need_consent_reach_the_sensor_and_are_audited(engine: Engine, tmp_path: Path) -> None:
+    identity = enrolled(engine, tmp_path / "sensor")
+    stop = threading.Event()
+    spool = Spool(identity.spool_path)
+    service = SensorService(spool, bpf="tcp port 502", reopens=True)
+    hub = hub_of(engine)
+    with Running(identity, quiet(stop), spool=spool, service=service) as sensor:
+        sensor_id = until(lambda: next((s["id"] for s in hub.sensors()["sensors"] if s["state"] == "connected"),
+                                       None))
+        with pytest.raises(ConfirmationRequired) as asked:
+            hub.command(sensor_id, "pause", None, False, ACTOR)
+        assert asked.value.plan["what"] == "pause" and not service.paused
+        hub.command(sensor_id, "pause", None, True, ACTOR)
+        until(lambda: service.paused)
+        until(lambda: (hub.sensors()["sensors"][0]["last_command"] or {}).get("ok") is True)
+        until(lambda: hub.sensors()["sensors"][0]["paused"])
+        hub.command(sensor_id, "resume", None, True, ACTOR)
+        until(lambda: not service.paused)
+        with pytest.raises(EngineError, match="printable ASCII"):
+            hub.command(sensor_id, "filter", "tcp\nport 1", True, ACTOR)
+        hub.command(sensor_id, "filter", "tcp port 20000", True, ACTOR)
+        until(lambda: service.bpf == "tcp port 20000" and service.restart.is_set())
+        hub.command(sensor_id, "rotate", None, True, ACTOR)
+        until(lambda: engine.store.sensor_by_id(sensor_id).get("next_fingerprint"))  # renewed outside the window
+        with pytest.raises(EngineError, match="can be asked to"):
+            hub.command(sensor_id, "selfdestruct", None, True, ACTOR)
+        stop.set()
+        assert any("asked to pause" in line for line in sensor.lines)
+    actions = [(row["action"], row["detail"]) for row in engine.store.audit_chain()]
+    commands = [detail for action, detail in actions if action == "sensor.command"]
+    assert len(commands) == 4 and any("tcp port 20000" in str(d) for d in commands)
+    assert sum(1 for action, _ in actions if action == "sensor.command_done") >= 4
+    assert "sensor.renew" in {a for a, _ in actions}
+
+
+def test_a_replaying_sensor_refuses_a_restart(engine: Engine, tmp_path: Path) -> None:
+    identity = enrolled(engine, tmp_path / "sensor")
+    stop = threading.Event()
+    hub = hub_of(engine)
+    with Running(identity, quiet(stop)):
+        sensor_id = until(lambda: next((s["id"] for s in hub.sensors()["sensors"] if s["state"] == "connected"),
+                                       None))
+        hub.command(sensor_id, "restart", None, True, ACTOR)
+        last = until(lambda: (hub.sensors()["sensors"][0]["last_command"] or {}).get("ok") is False
+                     and hub.sensors()["sensors"][0]["last_command"])
+        assert "replays a capture file" in last["error"]
+        stop.set()
+    with pytest.raises(EngineError, match="not connected"):
+        hub.command(sensor_id, "pause", None, True, ACTOR)
+
+
+def test_health_turns_silent_and_degraded_and_raises_alarms(engine: Engine, tmp_path: Path) -> None:
+    from pyscan.server.sensors import health_of
+
+    now = 1_000_000.0
+    row = {"revoked_at": None, "last_seen": now - 10, "cert_expires": now + 365 * 86400}
+    assert health_of(row, {"capturing": True, "frames": 10}, True, now) == ("ok", [])
+    assert health_of(row, {"capturing": False, "error": "<b>no</b> iface"}, True, now)[0] == "degraded"
+    assert health_of({**row, "last_seen": now - 500}, {}, False, now)[0] == "silent"
+    assert health_of({**row, "last_seen": None}, {}, False, now)[0] == "waiting"
+    assert health_of({**row, "revoked_at": now}, {}, False, now)[0] == "revoked"
+    lossy = health_of(row, {"capturing": True, "frames": 900, "capture_dropped": 100}, True, now)
+    assert lossy[0] == "degraded" and "10.0%" in lossy[1][0]
+    assert "certificate ends" in health_of({**row, "cert_expires": now + 86400}, {"capturing": True}, True, now)[1][0]
+    assert health_of(row, {"capturing": True, "spooled": 9999, "dropped": 3}, True, now)[1][:1] == \
+        ["9999 items waiting to reach the console"]
+    assert "paused" in health_of(row, {"capturing": False, "paused": True}, True, now)[1][0]
+
+    identity = enrolled(engine, tmp_path / "sensor")
+    stop = threading.Event()
+    hub = hub_of(engine)
+    with Running(identity, quiet(stop)):
+        sensor_id = until(lambda: next((s["id"] for s in hub.sensors()["sensors"] if s["state"] == "connected"),
+                                       None))
+        until(lambda: hub.sensors()["sensors"][0]["frames"] == 0 and hub.sensors()["sensors"][0]["capturing"])
+        assert [c["health"] for c in hub.check_health()] == ["ok"]
+        stop.set()
+    until(lambda: not hub.connected(sensor_id))
+    changed = hub.check_health(time.time() + 600)
+    assert [c["health"] for c in changed] == ["silent"]
+    alarms = engine.store.for_site("plant-a").alerts(category="sensor")
+    assert alarms and "silent" in alarms[0]["summary"] and alarms[0]["severity"] == "HIGH"
+    assert hub.check_health(time.time() + 700) == []  # no new alarm while it stays silent
+    assert engine.store.sensor_by_id(sensor_id)["health"] == "silent"
+
+
+def test_the_api_asks_before_commanding_a_sensor(client: TestClient, engine: Engine, tmp_path: Path) -> None:
+    identity = enrolled(engine, tmp_path / "sensor")
+    stop = threading.Event()
+    with Running(identity, quiet(stop)):
+        sensor_id = until(lambda: next((s["id"] for s in hub_of(engine).sensors()["sensors"]
+                                        if s["state"] == "connected"), None))
+        asked = client.post(f"/api/v1/sensors/{sensor_id}/command", json={"action": "pause"})
+        assert asked.status_code == 428 and "unwatched" in asked.json()["plan"]["words"]
+        done = client.post(f"/api/v1/sensors/{sensor_id}/command", json={"action": "pause", "confirmed": True})
+        assert done.status_code == 201
+        bad = client.post(f"/api/v1/sensors/{sensor_id}/command", json={"action": "explode", "confirmed": True})
+        assert bad.status_code == 422
+        stop.set()

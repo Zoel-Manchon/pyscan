@@ -219,6 +219,12 @@ class RevokeIn(BaseModel):
     confirmed: bool = False
 
 
+class SensorCommandIn(BaseModel):
+    action: Literal["restart", "rotate", "filter", "pause", "resume"]
+    bpf: str | None = Field(None, max_length=500)
+    confirmed: bool = False
+
+
 class SensorLearnIn(BaseModel):
     seconds: int = Field(3600, ge=10, le=7 * 24 * 3600)
     note: str = Field("", max_length=500)
@@ -721,7 +727,7 @@ def build_app(engine: Engine, auth: Authenticator) -> FastAPI:
         severity: SeverityName | None = None,
         run_id: int | None = None,
         before: int | None = None,
-        category: Literal["rule", "deviation", "asset"] | None = None,
+        category: Literal["rule", "deviation", "asset", "sensor"] | None = None,
         site: Site = None,
         limit: int = Query(200, ge=1, le=1000),
     ) -> list[Any]:
@@ -877,6 +883,10 @@ def build_app(engine: Engine, auth: Authenticator) -> FastAPI:
     @app.post("/api/v1/sensors/{sensor_id}/learn", status_code=201)
     async def sensor_learn(sensor_id: int, body: SensorLearnIn, actor: Configurer) -> dict[str, Any]:
         return await run_in_threadpool(hub().learn, sensor_id, body.seconds, body.note, actor)
+
+    @app.post("/api/v1/sensors/{sensor_id}/command", status_code=201)
+    async def sensor_command(sensor_id: int, body: SensorCommandIn, actor: Manager) -> dict[str, Any]:
+        return await run_in_threadpool(hub().command, sensor_id, body.action, body.bpf, body.confirmed, actor)
 
     # -- SIEM ---------------------------------------------------------------
     @app.get("/api/v1/siem")

@@ -15,7 +15,7 @@ const PAGE = 100;
 const MAX_SHOWN = 600; // alarms kept on screen; older ones are a "Show older" away
 const STATES = [["open", "Open"], ["new", "New"], ["acknowledged", "Acknowledged"], ["closed", "Closed"], ["all", "All"]];
 const SPEEDS = [["0", "As fast as possible"], ["1", "At capture speed"], ["10", "Ten times capture speed"]];
-const KINDS = [["", "Every kind"], ["rule", "Rules"], ["deviation", "Baseline deviations"], ["asset", "Inventory changes"]];
+const KINDS = [["", "Every kind"], ["rule", "Rules"], ["deviation", "Baseline deviations"], ["asset", "Inventory changes"], ["sensor", "Sensor health"]];
 
 function statesFor(filter) {
   if (filter === "open") return ["new", "acknowledged"];

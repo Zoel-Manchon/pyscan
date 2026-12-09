@@ -16,6 +16,10 @@ Two things arrive from the console while frames flow, on another thread:
 
 Both are handed over through a lock and taken up by the frame thread between
 two frames, which is the only place `MonitorService` may be changed.
+
+An administrator may also restart the capture, change its filter, or pause
+and resume it (`command`). This records what is wanted; the command line's
+frame loop (`cli/sensor.py`) reads it between frames and reopens the source.
 """
 
 from __future__ import annotations
@@ -32,7 +36,7 @@ from pyscan.domain import sensor_link
 from pyscan.domain.inventory import Inventory, Known
 from pyscan.domain.learned_baseline import Watcher
 from pyscan.domain.ot_detect import Baseline, Detector, Severity
-from pyscan.domain.sensor_link import LearnOrder, SiteBaseline, Status
+from pyscan.domain.sensor_link import Command, LearnOrder, SiteBaseline, Status
 
 Frame = tuple[float, int, bytes]
 FLUSH_SECONDS = 5.0  # how often assets, changes and counters are handed to the sink
@@ -76,6 +80,8 @@ class SensorService:
         plcs: str = "",
         clock: Callable[[], float] = time.monotonic,
         flush_seconds: float = FLUSH_SECONDS,
+        bpf: str | None = None,
+        reopens: bool = False,
     ) -> None:
         self._sink = sink
         self._clock = clock
@@ -95,6 +101,11 @@ class SensorService:
         self._next_known: dict[str, Known] | None = None
         self._learning: _Learning | None = None
         self._flush_due = clock() + flush_seconds
+        self.paused = False
+        self.bpf = bpf or None
+        self.reopens = reopens  # a live capture can be reopened; a replay cannot
+        self.restart = threading.Event()  # the frame loop reopens the capture when set
+        self.capture_dropped: int | None = None  # set by a backend that counts its own losses
 
     # -- from the uplink's thread -------------------------------------------
     def use_baseline(self, baseline: SiteBaseline | None) -> None:
@@ -110,11 +121,26 @@ class SensorService:
         with self._lock:
             self._next_order = order
 
+    def command(self, order: Command) -> str | None:
+        """Restart, filter, pause or resume: None when taken, else why not."""
+        if order.action == "pause":
+            self.paused = True
+        elif order.action == "resume":
+            self.paused = False
+        elif not self.reopens:
+            return "This sensor replays a capture file: there is no live capture to restart or filter."
+        else:
+            if order.action == "filter":
+                self.bpf = order.bpf or None
+            self.restart.set()
+        return None
+
     def status(self, spooled: int, dropped: int) -> Status:
         learning = self._learning
         left = max(0, int(learning.ends - self._clock())) if learning is not None else None
-        return Status(capturing=self.capturing, frames=self.frames, spooled=spooled, dropped=dropped,
-                      learning=left, error=self.error)
+        return Status(capturing=self.capturing and not self.paused, frames=self.frames, spooled=spooled,
+                      dropped=dropped, learning=left, error=self.error, capture_dropped=self.capture_dropped,
+                      paused=self.paused, bpf=self.bpf)
 
     # -- the frame thread -----------------------------------------------------
     def run(self, source: Iterable[Frame | None], cancelled: Callable[[], bool] | None = None) -> None:

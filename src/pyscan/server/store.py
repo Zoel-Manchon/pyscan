@@ -416,6 +416,7 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
     ),
 )
 
+AUDIT_CHAIN_SCHEMA = 9  # the migration that gave the audit log its hash chain
 SCHEMA_VERSION = len(MIGRATIONS)
 
 
@@ -487,7 +488,8 @@ class Store:
             self._db.execute("PRAGMA journal_mode = WAL")
             self._db.execute("PRAGMA synchronous = NORMAL")
             self._migrate()
-            self.seal_audit()
+            if self.schema_version >= AUDIT_CHAIN_SCHEMA:
+                self.seal_audit()
         except sqlite3.Error as exc:
             self._db.close()
             raise StoreError(f"Cannot use the database at {path}: {exc}.") from exc
@@ -1120,6 +1122,14 @@ class Store:
         with self._tx() as db:
             db.execute("UPDATE sensors SET status = ?, last_seen = ? WHERE id = ?",
                        (_dumps(status), now, sensor_id))
+
+    def sensor_software(self, sensor_id: int, software: str) -> None:
+        with self._tx() as db:
+            db.execute("UPDATE sensors SET software = ? WHERE id = ?", (software, sensor_id))
+
+    def sensor_health(self, sensor_id: int, health: str, since: float) -> None:
+        with self._tx() as db:
+            db.execute("UPDATE sensors SET health = ?, health_since = ? WHERE id = ?", (health, since, sensor_id))
 
     def sensor_stored(self, sensor_id: int, seq: int, now: float) -> None:
         """The items up to `seq` from the sensor's current spool are stored."""
