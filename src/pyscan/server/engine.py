@@ -52,7 +52,7 @@ from pyscan.domain.port_spec import parse_port_spec
 from pyscan.domain.ports import HostDiscovery, ScanStrategy
 from pyscan.domain.targets import expand_targets
 from pyscan.domain.top_ports import top_ports
-from pyscan.server import system
+from pyscan.server import compliance, system
 from pyscan.server.accounts import Accounts
 from pyscan.server.advisories import AdvisoryBook
 from pyscan.server.captures import MAX_PAGE, PROTOCOL_CHOICES, CaptureError, CaptureLibrary, packet_row, protocol_of
@@ -63,7 +63,9 @@ from pyscan.server.jobs import Job, JobError, JobManager
 from pyscan.server.maintenance import Maintenance
 from pyscan.server.siem_hub import SiemHub
 from pyscan.server.store import SYSTEM, Actor, AlertState, Row, RunStatus, Store, change_row
+from pyscan.server.tasks import TaskBook
 from pyscan.server.views import alert_json, asset_json, change_json, scan_json, suggestion_json, texts
+from pyscan.server.webhooks import WebhookHub
 
 if TYPE_CHECKING:
     from pyscan.server.sensors import SensorHub
@@ -170,6 +172,18 @@ class _CountingDiscovery:
         return up
 
 
+DAY = 86_400.0
+
+
+def _size(path: Path | str) -> int:
+    """The database's size on disk, its write-ahead log included."""
+    total = 0
+    for name in (str(path), f"{path}-wal"):
+        with contextlib.suppress(OSError):
+            total += Path(name).stat().st_size
+    return total
+
+
 class Engine:
     def __init__(self, config: ServerConfig) -> None:
         self.config = config
@@ -181,6 +195,9 @@ class Engine:
         self.captures = CaptureLibrary(self.store, config, self.bus)
         self.siem = SiemHub(self.store, self.bus, allow_files=config.local_paths)
         self.advisories = AdvisoryBook(self.store, self.bus)
+        self.tasks = TaskBook(self.store, self.bus)
+        self.webhooks = WebhookHub(self.store, self.bus, site=config.site)
+        self.bus.listen(self.webhooks.observe)
         self.maintenance = Maintenance(self.store, self.captures, self.bus,
                                        folder=str(config.data_dir) if config.local_paths else None)
         self._detectors: dict[int, Detector] = {}
@@ -189,6 +206,7 @@ class Engine:
             self.store.add_timeline("System", f"{abandoned} run(s) were still running when pyscan last stopped", SYSTEM)
         self.sensors: SensorHub | None = self._sensor_hub() if config.sensor_port is not None else None
         self.siem.start()
+        self.webhooks.start()
         self.maintenance.start()
 
     def _sensor_hub(self) -> SensorHub:
@@ -218,6 +236,7 @@ class Engine:
             self.sensors.close()
         self.jobs.shutdown()
         self.siem.close()
+        self.webhooks.close()
         self.captures.close()
         self.store.close()
 
@@ -995,6 +1014,95 @@ class Engine:
     def vulnerabilities(self, site: str | None = None, address: str | None = None) -> Row:
         """The advisories on file that name a device of this site's inventory."""
         return self.advisories.matches(self.site_store(site), address)
+
+    # -- remediation and compliance --------------------------------------------
+    def create_task(self, *, source: str, ref: str | None, title: str | None, owner: str | None,
+                    due: float | None, note: str | None, actor: Actor, site: str | None = None) -> Row:
+        store = self.site_store(site)
+        task = self.tasks.create(store, source=source, ref=ref, title=title, owner=owner, due=due, note=note,
+                                 actor=actor)
+        if not task["existing"]:
+            self.store.add_timeline("Task", f"Task {task['id']}: {task['title']}", actor)
+        return task
+
+    def compliance_facts(self) -> Row:
+        """Every figure the compliance report reads, from the database as it is now."""
+        now = time.time()
+        sites = self.store.sites() or [self.config.site]
+        devices = identified = firmware = cleartext = 0
+        last_seen = 0.0
+        edges = versions = with_baseline = deviations = 0
+        matches = exploited = tracked = 0
+        affected: set[tuple[str, str]] = set()
+        for site in sites:
+            store = self.store.for_site(site)
+            for asset in store.assets():
+                devices += 1
+                identity = asset.get("identity") or {}
+                identified += bool(identity.get("vendor") and identity.get("product"))
+                firmware += bool(identity.get("firmware"))
+                last_seen = max(last_seen, float(asset.get("last_seen") or 0))
+                protocols = " ".join(str(p).lower() for p in asset.get("protocols") or ())
+                cleartext += any(name in protocols for name in compliance.CLEARTEXT)
+            current = store.baseline_version()
+            if current is not None:
+                with_baseline += 1
+                edges += int(current.get("edges") or 0)
+            versions += len(store.baselines())
+            deviations += len(store.alerts(states=("new",), category="deviation", site=site, limit=5000))
+            handled = {t["source_ref"] for t in store.tasks() if t["source"] == "vulnerability"}
+            found = self.advisories.matches(store)
+            matches += len(found["matches"])
+            exploited += found["exploited"]
+            for match in found["matches"]:
+                ref = f"{match['cve']}@{match['address']}"
+                affected.add((site, match["address"]))
+                if ref in handled:
+                    tracked += 1
+        tasks = self.store.all_tasks()
+        # Live traffic only: a replayed capture is an exercise, not monitoring.
+        runs = [run for run in self.store.runs(limit=500) if run["kind"] in {"watch", "sensor"}]
+        last_run = max((float(run.get("ended_at") or run.get("started_at") or 0) for run in runs), default=0.0)
+        replays = sum(run["kind"] == "replay" for run in self.store.runs(limit=500))
+        feeds = self.store.feeds()
+        alerts = self.store.alert_figures(now - 30 * DAY)
+        backups = self.store.audit_actions(["backup.create"]).get("backup.create")
+        oidc = getattr(self.config, "oidc", None)
+        return {
+            "now": now, "console_site": self.config.site, "sites": sites,
+            "inventory": {"devices": devices, "identified": identified, "firmware": firmware,
+                          "cleartext": cleartext, "last_seen": last_seen or None},
+            "baseline": {"sites_with_baseline": with_baseline, "edges": edges, "versions": versions,
+                         "open_deviations": deviations},
+            "monitoring": {"running": any(job.kind in {"watch", "sensor"} for job in self.jobs.running()),
+                           "replays": replays,
+                           "last": last_run or None, "sensors": len(self.store.sensors()), **alerts},
+            "vulnerabilities": {"feeds": len(feeds), "imported": feeds[0]["imported_at"] if feeds else None,
+                                "advisories": self.store.advisory_counts()["advisories"], "matches": matches,
+                                "devices": len(affected), "exploited": exploited, "tracked": tracked},
+            "tasks": {"total": len(tasks), "open": sum(t["state"] in {"open", "in_progress"} for t in tasks),
+                      "overdue": sum(t["state"] in {"open", "in_progress"} and t["due"] is not None
+                                     and t["due"] < now for t in tasks),
+                      "done": sum(t["state"] == "done" for t in tasks),
+                      "accepted": sum(t["state"] == "accepted_risk" for t in tasks),
+                      "from_alerts": sum(t["source"] == "alert" for t in tasks)},
+            "forwarding": {"siem": len(self.siem.destinations()), "webhooks": len(self.webhooks.hooks()["hooks"])},
+            "reports": len(self.store.reports()),
+            "audit": self.store.audit_span(),
+            "retention": self.maintenance.policy(),
+            "backups": {"count": backups["count"] if backups else 0, "last": backups["last"] if backups else None},
+            "accounts": {"served": not self.config.local_paths, "sso": oidc is not None},
+            "database_size": _size(self.config.database),
+        }
+
+    def compliance(self, framework: str, actor: Actor | None = None) -> Row:
+        try:
+            report = compliance.assess(framework, self.compliance_facts())
+        except KeyError as exc:
+            raise NotFound(f"There is no compliance framework {safe_text(framework)[:32]}.") from exc
+        if actor is not None:
+            self.store.audit(actor, "compliance.export", framework, **report["totals"])
+        return report
 
     # -- the lab ------------------------------------------------------------
     LAB_HMI = ot_traffic.HMI

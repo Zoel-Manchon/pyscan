@@ -621,3 +621,18 @@ select.small-select { min-height: 26px; padding: 0 6px; font-size: var(--t-small
 dl.facts.roles { grid-template-columns: 1fr; gap: 2px; }
 dl.facts.roles dt { color: var(--ink); font-weight: 600; margin-top: 6px; }
 dl.facts.roles dd { color: var(--steel); font-size: var(--t-small); }
+
+/* -- tasks, compliance, webhooks ------------------------------------------------ */
+.task-notes { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.task-note { padding: 6px 10px; border-left: 3px solid var(--line, var(--steel)); background: var(--ground); white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-note.evidence { border-left-color: var(--signal); }
+.task-note.risk { border-left-color: var(--medium); }
+.task-note.change { color: var(--steel); }
+.compliance-covered { color: var(--signal); font-weight: 600; }
+.compliance-partial { color: var(--medium); font-weight: 600; }
+.compliance-not_measured { color: var(--steel); font-weight: 600; }
+table.compliance th[scope="row"] { font-weight: 400; min-width: 14em; }
+ul.plain { margin: 0; padding-left: 1.1em; }
+.choices { border: 0; padding: 0; margin: 12px 0 0; display: grid; gap: 6px; }
+.choices legend { color: var(--steel); font-size: var(--t-small); margin-bottom: 4px; }
+.check { display: flex; gap: 6px; align-items: baseline; }

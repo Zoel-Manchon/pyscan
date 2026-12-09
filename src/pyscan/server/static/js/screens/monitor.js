@@ -2,6 +2,7 @@
 // allowed to drive the process, the alarm list with its lifecycle, the
 // sources the alarms name, and the timeline that becomes the report.
 
+import { createTask } from "../tasks.js";
 import { get, on, post, query } from "../api.js";
 import {
   PRIORITIES, WORD, clock, count, dateTime, empty, field, h, plural, problem, replace, segmented, select,
@@ -144,6 +145,7 @@ export default {
             : null,
           state === "new" ? h("button", { type: "button", class: "small", "aria-describedby": about, "data-needs": "operate", onclick: () => move([alert.id], "acknowledged") }, "Acknowledge") : null,
           state !== "closed" ? h("button", { type: "button", class: "small", "aria-describedby": about, "data-needs": "operate", onclick: () => move([alert.id], "closed") }, "Close") : null,
+          h("button", { type: "button", class: "small quiet", "aria-describedby": about, "data-needs": "configure", title: "Track what has to be done about this alarm, with an owner and a due date", onclick: (event) => createTask("alert", alert.id, navigate, event.currentTarget) }, "Create task"),
           h("button", { type: "button", class: "small quiet", "aria-describedby": about, "aria-expanded": "false", onclick: (event) => toggleNotes(event.currentTarget) },
             alert.note_count ? `Notes (${alert.note_count})` : "Add note"));
       };

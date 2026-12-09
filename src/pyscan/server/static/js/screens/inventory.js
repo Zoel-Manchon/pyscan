@@ -4,6 +4,7 @@
 // A vendor, a product or a firmware string is the device's own word, so it
 // goes in as text and nothing else.
 
+import { download } from "../download.js";
 import { get, on, query } from "../api.js";
 import { clock, count, dateTime, empty, h, plural, problem, replace, segmented, table } from "../dom.js";
 import { eventSite, sitePicker } from "../sites.js";
@@ -59,8 +60,16 @@ export default {
     root.append(h("div", { class: "display-head" },
       h("div", {},
         h("div", { class: "title-row" }, h("h1", {}, "Inventory"), picker.node),
-        h("p", {}, "Every device on the OT network: what its own traffic says about it, and what a scan found. Each fact says where it came from.")),
+        h("p", {}, "Every device on the OT network: what its own traffic says about it, and what a scan found. Each fact says where it came from."),
+        h("div", { class: "row" },
+          h("button", { type: "button", class: "small quiet", title: "For a CMDB: the documented pyscan-inventory format, version 1", onclick: () => exportAs("json") }, "Export JSON"),
+          h("button", { type: "button", class: "small quiet", title: "For a spreadsheet: every cell made safe to open", onclick: () => exportAs("csv") }, "Export CSV"))),
       figures));
+    function exportAs(format) {
+      const site = picker.current && !picker.current.local ? picker.current.name : "";
+      const day = new Date().toISOString().slice(0, 10).replaceAll("-", "");
+      download(`/assets/export${query({ format, site })}`, `pyscan-inventory-${day}.${format}`);
+    }
 
     const find = h("input", { type: "search", placeholder: "Address, vendor, product, protocol, port", "aria-label": "Find an asset", autocomplete: "off" });
     const shown = h("span", { class: "muted" });

@@ -30,6 +30,7 @@ from starlette.concurrency import run_in_threadpool
 from pyscan import __version__
 from pyscan.adapters.output.sanitize import safe_text
 from pyscan.adapters.output.siem import Format
+from pyscan.server import cmdb, compliance
 from pyscan.server.accounts import (
     MAX_NAME,
     MAX_PASSWORD,
@@ -168,6 +169,39 @@ class EnabledIn(BaseModel):
 
 class ReportIn(BaseModel):
     run_id: int
+
+
+class TaskIn(BaseModel):
+    source: Literal["alert", "vulnerability", "manual"]
+    ref: str | None = Field(None, max_length=128)
+    title: str | None = Field(None, max_length=400)
+    owner: str | None = Field(None, max_length=128)
+    due: float | None = None
+    note: str | None = Field(None, max_length=8000)
+
+
+class TaskPatch(BaseModel):
+    title: str | None = Field(None, max_length=400)
+    owner: str | None = Field(None, max_length=128)
+    due: float | None = None
+    state: Literal["open", "in_progress", "done", "accepted_risk"] | None = None
+    note: str | None = Field(None, max_length=8000)
+
+
+class TaskNoteIn(BaseModel):
+    kind: Literal["comment", "evidence"] = "comment"
+    text: str = Field(..., min_length=1, max_length=8000)
+
+
+class RiskIn(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=8000)
+    until: float | None = None
+
+
+class WebhookIn(BaseModel):
+    url: str = Field(..., min_length=1, max_length=2048)
+    events: list[str] = Field(..., min_length=1, max_length=16)
+    confirmed: bool = False
 
 
 Site = Annotated[str | None, Query(max_length=64, description="A site's name; this console's own when left out.")]
@@ -808,6 +842,97 @@ def build_app(engine: Engine, auth: Authenticator) -> FastAPI:
     async def siem_test(body: SiemIn, actor: Operator) -> dict[str, Any]:
         fmt = Format(body.format) if body.format else None
         return await run_in_threadpool(engine.siem.test, body.url, fmt, actor)
+
+    # -- outgoing webhooks -------------------------------------------------------
+    @app.get("/api/v1/webhooks")
+    async def webhooks(_actor: Configurer) -> dict[str, Any]:
+        return await run_in_threadpool(engine.webhooks.hooks)
+
+    @app.post("/api/v1/webhooks", status_code=201)
+    async def add_webhook(body: WebhookIn, actor: Configurer) -> dict[str, Any]:
+        return await run_in_threadpool(engine.webhooks.add, body.url, body.events, body.confirmed, actor)
+
+    @app.delete("/api/v1/webhooks/{hook_id}", status_code=204)
+    async def remove_webhook(hook_id: str, actor: Configurer) -> Response:
+        await run_in_threadpool(engine.webhooks.remove, hook_id, actor)
+        return Response(status_code=204)
+
+    @app.patch("/api/v1/webhooks/{hook_id}")
+    async def enable_webhook(hook_id: str, body: EnabledIn, actor: Configurer) -> dict[str, Any]:
+        return await run_in_threadpool(engine.webhooks.set_enabled, hook_id, body.enabled, actor)
+
+    @app.post("/api/v1/webhooks/{hook_id}/test")
+    async def test_webhook(hook_id: str, actor: Configurer) -> dict[str, Any]:
+        return await run_in_threadpool(engine.webhooks.test, hook_id, actor)
+
+    @app.post("/api/v1/webhooks/dead/{delivery_id}/retry", status_code=204)
+    async def retry_delivery(delivery_id: int, actor: Configurer) -> Response:
+        await run_in_threadpool(engine.webhooks.retry, delivery_id, actor)
+        return Response(status_code=204)
+
+    @app.delete("/api/v1/webhooks/dead/{delivery_id}", status_code=204)
+    async def discard_delivery(delivery_id: int, actor: Configurer) -> Response:
+        await run_in_threadpool(engine.webhooks.discard, delivery_id, actor)
+        return Response(status_code=204)
+
+    # -- remediation tasks ---------------------------------------------------------
+    @app.get("/api/v1/tasks")
+    async def tasks(
+        _actor: Viewer, site: Site = None, state: str | None = Query(None, max_length=32),
+    ) -> dict[str, Any]:
+        return await run_in_threadpool(engine.tasks.listing, engine.site_store(site), state)
+
+    @app.post("/api/v1/tasks", status_code=201)
+    async def create_task(body: TaskIn, actor: Configurer, site: Site = None) -> dict[str, Any]:
+        return await run_in_threadpool(lambda: engine.create_task(
+            source=body.source, ref=body.ref, title=body.title, owner=body.owner, due=body.due, note=body.note,
+            actor=actor, site=site))
+
+    @app.get("/api/v1/tasks/{task_id}")
+    async def task(task_id: int, _actor: Viewer) -> dict[str, Any]:
+        return engine.tasks.get(task_id)
+
+    @app.patch("/api/v1/tasks/{task_id}")
+    async def update_task(task_id: int, body: TaskPatch, request: Request, actor: Configurer) -> dict[str, Any]:
+        principal = _principal(request)
+        manager = principal is not None and principal.can(Permission.MANAGE)
+        return await run_in_threadpool(engine.tasks.update, task_id, body.model_dump(exclude_unset=True), actor,
+                                       manager=manager)
+
+    @app.post("/api/v1/tasks/{task_id}/notes", status_code=201)
+    async def task_note(task_id: int, body: TaskNoteIn, actor: Configurer) -> dict[str, Any]:
+        return await run_in_threadpool(engine.tasks.add_note, task_id, body.kind, body.text, actor)
+
+    @app.post("/api/v1/tasks/{task_id}/accept-risk")
+    async def accept_risk(task_id: int, body: RiskIn, actor: Manager) -> dict[str, Any]:
+        return await run_in_threadpool(engine.tasks.accept_risk, task_id, body.reason, body.until, actor)
+
+    # -- compliance and the CMDB export ---------------------------------------------
+    @app.get("/api/v1/compliance/{framework}")
+    async def compliance_report(framework: str, _actor: Viewer) -> dict[str, Any]:
+        return await run_in_threadpool(engine.compliance, framework)
+
+    @app.get("/api/v1/compliance/{framework}/export")
+    async def compliance_export(
+        framework: str, actor: Viewer, format: Literal["md", "html"] = Query("md"),  # noqa: A002
+    ) -> Response:
+        report = await run_in_threadpool(engine.compliance, framework, actor)
+        name = f"pyscan-{framework}-{time.strftime('%Y%m%d', time.gmtime(report['made_at']))}"
+        if format == "html":
+            return HTMLResponse(compliance.page(report), headers={
+                "Content-Disposition": f'attachment; filename="{name}.html"'})
+        return PlainTextResponse(compliance.markdown(report), media_type="text/markdown; charset=utf-8",
+                                 headers={"Content-Disposition": f'attachment; filename="{name}.md"'})
+
+    @app.get("/api/v1/assets/export")
+    async def export_assets(
+        actor: Viewer, site: Site = None, format: Literal["csv", "json"] = Query("json"),  # noqa: A002
+    ) -> Response:
+        body, media, count = await run_in_threadpool(cmdb.export, engine, site, format)
+        engine.store.audit(actor, "assets.export", site or config.site, format=format, devices=count)
+        stamp = time.strftime("%Y%m%d")
+        return Response(body, media_type=media, headers={
+            "Content-Disposition": f'attachment; filename="pyscan-inventory-{stamp}.{format}"'})
 
     # -- lab and reports ----------------------------------------------------
     @app.get("/api/v1/lab")

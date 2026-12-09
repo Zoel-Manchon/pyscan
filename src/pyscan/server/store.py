@@ -351,6 +351,49 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         "ALTER TABLE sensors ADD COLUMN renewed_at REAL",
         "CREATE UNIQUE INDEX sensors_next ON sensors (next_fingerprint)",
     ),
+    # 8: remediation tasks, and outgoing webhook deliveries waiting, retrying or given up on.
+    (
+        """CREATE TABLE tasks (
+            id {pk},
+            site TEXT NOT NULL,
+            title TEXT NOT NULL,
+            source TEXT NOT NULL,
+            source_ref TEXT NOT NULL,
+            address TEXT,
+            owner TEXT,
+            due REAL,
+            state TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            created_by TEXT NOT NULL,
+            updated_at REAL NOT NULL,
+            closed_at REAL,
+            closed_by TEXT
+        )""",
+        "CREATE INDEX tasks_state ON tasks (site, state)",
+        "CREATE INDEX tasks_source ON tasks (source, source_ref)",
+        """CREATE TABLE task_notes (
+            id {pk},
+            task_id INTEGER NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
+            at REAL NOT NULL,
+            principal TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            text TEXT NOT NULL
+        )""",
+        "CREATE INDEX task_notes_task ON task_notes (task_id)",
+        """CREATE TABLE webhook_deliveries (
+            id {pk},
+            hook TEXT NOT NULL,
+            event TEXT NOT NULL,
+            body TEXT NOT NULL,
+            state TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL,
+            next_at REAL NOT NULL,
+            last_at REAL,
+            error TEXT
+        )""",
+        "CREATE INDEX webhook_deliveries_due ON webhook_deliveries (state, next_at)",
+    ),
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -532,6 +575,158 @@ class Store:
                 "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
                 (key, _dumps(value)),
             )
+
+    # -- remediation tasks --------------------------------------------------------
+    def add_task(self, *, title: str, source: str, source_ref: str, address: str | None, owner: str | None,
+                 due: float | None, actor: Actor, note: str | None = None) -> Row:
+        now = time.time()
+        with self._tx() as db:
+            row = db.execute(
+                "INSERT INTO tasks (site, title, source, source_ref, address, owner, due, state, created_at, "
+                "created_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?) RETURNING *",
+                (self.site, title, source, source_ref, address, owner, due, now, actor.principal, now),
+            ).fetchone()
+            if note:
+                db.execute("INSERT INTO task_notes (task_id, at, principal, kind, text) VALUES (?, ?, ?, 'comment', ?)",
+                           (row["id"], now, actor.principal, note))
+        return dict(row)
+
+    def task(self, task_id: int) -> Row | None:
+        row = self._one("SELECT * FROM tasks WHERE id = ?", (task_id,))
+        if row is None:
+            return None
+        row["notes"] = self._all("SELECT * FROM task_notes WHERE task_id = ? ORDER BY id", (task_id,))
+        return row
+
+    def tasks(self, state: str | None = None, limit: int = 1000) -> list[Row]:
+        """This site's tasks, the ones still being worked first, then by due date."""
+        return self._all(
+            "SELECT * FROM tasks WHERE site = ? AND (? IS NULL OR state = ?) "
+            "ORDER BY CASE WHEN state IN ('open', 'in_progress') THEN 0 ELSE 1 END, "
+            "CASE WHEN due IS NULL THEN 1 ELSE 0 END, due, id DESC LIMIT ?",
+            (self.site, state, state, limit),
+        )
+
+    def all_tasks(self) -> list[Row]:
+        """Every site's tasks, for the compliance figures."""
+        return self._all("SELECT * FROM tasks ORDER BY id")
+
+    def live_task_for(self, source: str, source_ref: str) -> Row | None:
+        """The task still being worked for this alarm or vulnerability, if there is one."""
+        return self._one(
+            "SELECT * FROM tasks WHERE site = ? AND source = ? AND source_ref = ? "
+            "AND state IN ('open', 'in_progress') ORDER BY id DESC LIMIT 1",
+            (self.site, source, source_ref),
+        )
+
+    def update_task(self, task_id: int, changes: dict[str, Any], notes: list[tuple[str, str]],
+                    actor: Actor) -> Row | None:
+        """Change a task's fields and add its notes in one transaction; None when there is no such task."""
+        allowed = {"title", "owner", "due", "state", "closed_at", "closed_by"}
+        if not set(changes) <= allowed:  # pragma: no cover - the task book sends only these
+            raise StoreError("A task has no such field.")
+        now = time.time()
+        with self._tx() as db:
+            current = db.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            if current is None:
+                return None
+            merged = {**dict(current), **changes}
+            db.execute(
+                "UPDATE tasks SET title = ?, owner = ?, due = ?, state = ?, closed_at = ?, closed_by = ?, "
+                "updated_at = ? WHERE id = ?",
+                (merged["title"], merged["owner"], merged["due"], merged["state"], merged["closed_at"],
+                 merged["closed_by"], now, task_id),
+            )
+            for kind, text in notes:
+                db.execute("INSERT INTO task_notes (task_id, at, principal, kind, text) VALUES (?, ?, ?, ?, ?)",
+                           (task_id, now, actor.principal, kind, text))
+        return self.task(task_id)
+
+    # -- webhook deliveries ---------------------------------------------------------
+    def queue_delivery(self, hook: str, event: str, body: str, now: float) -> int:
+        with self._tx() as db:
+            row = db.execute(
+                "INSERT INTO webhook_deliveries (hook, event, body, state, created_at, next_at) "
+                "VALUES (?, ?, ?, 'pending', ?, ?) RETURNING id",
+                (hook, event, body, now, now),
+            ).fetchone()
+        return int(row[0])
+
+    def due_deliveries(self, now: float, limit: int = 50) -> list[Row]:
+        return self._all(
+            "SELECT * FROM webhook_deliveries WHERE state = 'pending' AND next_at <= ? ORDER BY next_at, id LIMIT ?",
+            (now, limit),
+        )
+
+    def delivery(self, delivery_id: int) -> Row | None:
+        return self._one("SELECT * FROM webhook_deliveries WHERE id = ?", (delivery_id,))
+
+    def delivered(self, delivery_id: int) -> None:
+        with self._tx() as db:
+            db.execute("DELETE FROM webhook_deliveries WHERE id = ?", (delivery_id,))
+
+    def delivery_failed(self, delivery_id: int, error: str, now: float, next_at: float | None) -> None:
+        """One more failed attempt: try again at `next_at`, or give up (a dead letter) when it is None."""
+        with self._tx() as db:
+            db.execute(
+                "UPDATE webhook_deliveries SET attempts = attempts + 1, last_at = ?, error = ?, "
+                "state = CASE WHEN ? IS NULL THEN 'dead' ELSE 'pending' END, next_at = COALESCE(?, next_at) "
+                "WHERE id = ?",
+                (now, error, next_at, next_at, delivery_id),
+            )
+
+    def dead_letters(self, limit: int = 200) -> list[Row]:
+        return self._all("SELECT * FROM webhook_deliveries WHERE state = 'dead' ORDER BY id DESC LIMIT ?", (limit,))
+
+    def retry_delivery(self, delivery_id: int, now: float) -> bool:
+        with self._tx() as db:
+            row = db.execute(
+                "UPDATE webhook_deliveries SET state = 'pending', attempts = 0, next_at = ? "
+                "WHERE id = ? AND state = 'dead' RETURNING id",
+                (now, delivery_id),
+            ).fetchone()
+        return row is not None
+
+    def discard_delivery(self, delivery_id: int) -> bool:
+        with self._tx() as db:
+            row = db.execute("DELETE FROM webhook_deliveries WHERE id = ? AND state = 'dead' RETURNING id",
+                             (delivery_id,)).fetchone()
+        return row is not None
+
+    def drop_deliveries(self, hook: str) -> int:
+        """Forget what waits for a webhook that was removed."""
+        with self._tx() as db:
+            return int(db.execute("DELETE FROM webhook_deliveries WHERE hook = ?", (hook,)).rowcount)
+
+    def delivery_counts(self) -> dict[str, dict[str, int]]:
+        rows = self._all("SELECT hook, state, COUNT(*) AS n FROM webhook_deliveries GROUP BY hook, state")
+        counts: dict[str, dict[str, int]] = {}
+        for row in rows:
+            counts.setdefault(row["hook"], {})[row["state"]] = int(row["n"])
+        return counts
+
+    # -- figures for compliance ----------------------------------------------------
+    def audit_actions(self, actions: Sequence[str]) -> dict[str, Row]:
+        """For each action that was ever audited: its newest entry's time, and how many there are."""
+        found: dict[str, Row] = {}
+        for action in actions:
+            row = self._one("SELECT MAX(at) AS last, COUNT(*) AS n FROM audit WHERE action = ?", (action,))
+            if row and row["n"]:
+                found[action] = {"last": row["last"], "count": int(row["n"])}
+        return found
+
+    def audit_span(self) -> Row:
+        row = self._one("SELECT COUNT(*) AS n, MIN(at) AS first FROM audit")
+        return {"entries": int(row["n"]) if row else 0, "first": row["first"] if row else None}
+
+    def alert_figures(self, since: float) -> Row:
+        """Alarms raised since a time, how many of them were worked, and how many wait unacknowledged."""
+        row = self._one(
+            "SELECT COUNT(*) AS raised, SUM(CASE WHEN state != 'new' THEN 1 ELSE 0 END) AS worked FROM alerts "
+            "WHERE received_at >= ?", (since,))
+        waiting = self._one("SELECT COUNT(*) AS n FROM alerts WHERE state = 'new'")
+        return {"raised": int(row["raised"] or 0) if row else 0, "worked": int(row["worked"] or 0) if row else 0,
+                "unacknowledged": int(waiting["n"]) if waiting else 0}
 
     # -- audit --------------------------------------------------------------
     def audit(self, actor: Actor, action: str, target: str = "", /, **detail: Any) -> int:
