@@ -137,7 +137,8 @@ def request(config: ServerConfig, path: str, *, host: str | None = None, bearer:
     req.add_header("Host", host or f"127.0.0.1:{config.port}")
     req.add_header("Authorization", f"Bearer {bearer if bearer is not None else config.token}")
     try:
-        with urllib.request.urlopen(req, timeout=5) as response:  # nosec B310 - our own loopback URL
+        # bandit B310: our own loopback URL
+        with urllib.request.urlopen(req, timeout=5) as response:  # nosec B310
             body = response.read().decode("utf-8")
             status = int(response.status)
     except urllib.error.HTTPError as exc:

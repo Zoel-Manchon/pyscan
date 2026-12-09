@@ -583,7 +583,8 @@ def siem_test(
         raise typer.Exit(code=1)
 
 
-_OIDC_SECRET_ENV = "PYSCAN_OIDC_CLIENT_SECRET"  # nosec B105 - the name of a variable, not a secret
+# bandit B105: the name of a variable, not a secret
+_OIDC_SECRET_ENV = "PYSCAN_OIDC_CLIENT_SECRET"  # nosec B105
 _CONSOLE_HINT = "The console needs its extra: pip install 'pyscan[desktop]' (or 'pyscan[server]' without the window)."
 _SENSORS_HELP = "Also take sensors from other sites here, over mutual TLS: a port, or HOST:PORT."
 _SENSOR_ADDRESS_HELP = "The name or address sensors use to reach --sensors (default: the address it listens on)."

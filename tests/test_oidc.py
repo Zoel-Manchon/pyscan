@@ -78,8 +78,8 @@ class Keys:
         e = self.ec.public_key().public_numbers()
         return {"keys": [
             {"kty": "RSA", "kid": self.rsa_kid, "use": "sig", "alg": "RS256", "n": b64_int(r.n), "e": b64_int(r.e)},
-            {"kty": "EC", "kid": self.ec_kid, "use": "sig", "crv": "P-256", "x": b64_int(e.x).rjust(43, "A"),
-             "y": b64_int(e.y).rjust(43, "A")},
+            {"kty": "EC", "kid": self.ec_kid, "use": "sig", "crv": "P-256", "x": b64(e.x.to_bytes(32, "big")),
+             "y": b64(e.y.to_bytes(32, "big"))},  # RFC 7518: fixed width, leading zeros kept
         ]}
 
     def public(self) -> dict[str, Any]:

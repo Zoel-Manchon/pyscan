@@ -36,7 +36,7 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 | **The one idea** | The engine never changes. A new scan technique is a new file and one `@register` line. A new output format is one interface. A whole second product — the IDS — is a new rule module over decoders that already existed. |
 | **Where the line is** | Probing (I/O) is kept apart from identifying (pure logic). The domain knows nothing about sockets, files, the terminal or Typer, so every rule and every codec is testable in memory. |
 | **Built with** | Python 3.11+ · asyncio · Typer · rich · Textual. The console adds FastAPI, uvicorn and pywebview, and ships as `pyscan.exe`. scapy is optional: the raw SYN scan, and live capture on Windows and macOS. So is a Rust capture core (`pyscan-capture`): libpcap on its own thread, with a kernel filter, on every OS. |
-| **Quality** | **962 tests** and 36 Rust tests, **94% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
+| **Quality** | **972 tests** and 36 Rust tests, **94% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
 | **OT posture** | Read-only, and meant for simulators. On live ICS gear the scan can *be* the incident. |
 | **Try it** | `pip install -e ".[desktop]"` then `pyscan desktop`, and follow the Lab screen. Or, in a terminal: `pyscan lab capture.pcap`, then `pyscan baseline learn capture-normal.pcap` and `pyscan monitor capture.pcap --baseline baseline.json` |
 
@@ -152,7 +152,7 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 
 ```bash
 pip install -e ".[dev,tui]"     # or: make dev
-pytest -q                        # 962 tests (8 need the Rust core), 94% covered
+pytest -q                        # 972 tests (8 need the Rust core), 94% covered
 ```
 
 ### The offline demo — no network, no privileges, sixty seconds
@@ -1145,7 +1145,7 @@ without sending it a byte.
 | IEC-104 interrogation (C_IC / C_CI) | MEDIUM | T0888 | Same shape, different protocol |
 | **Modbus write** (FC 5 / 6 / 15 / 16 / 22 / 23) | **CRITICAL** | T0855 Unauthorized Command Message · T0836 Modify Parameter | Something moved in the plant |
 | **IEC-104 control command** (C_SC / C_DC / C_SE …) | **CRITICAL** | T0855 | The Industroyer signature |
-| **S7 write / block download / CPU stop** | **CRITICAL** | T0855 · T0843 Program Download · T0858 Change Operating Mode | The logic itself is being changed |
+| **S7 write / block download / CPU stop** | **CRITICAL** | T0855 · T0843 Program Download · T0858 Change Operating Mode · T0813 Denial of Control | The logic itself is being changed |
 | IEC-104 STOPDT act | MEDIUM | T0804 Block Reporting Message | Telemetry is being silenced |
 | **DNP3 Write, Operate, Direct Operate** (with or without acknowledgement) | **CRITICAL** | T0855 Unauthorized Command Message | An output was driven or a value written. A Select alone raises nothing: the Operate after it does |
 | **DNP3 Cold or Warm Restart** | **CRITICAL** | T0816 Device Restart/Shutdown | The outstation goes blind while it boots |
@@ -1244,7 +1244,8 @@ src/pyscan/
 │   ├── sensor_service.py          a sensor's capture loop: monitor, inventory, learning on order
 │   └── rate_limiter.py            the async gate around the pure pacer
 ├── adapters/                   every byte of I/O lives here
-│   ├── strategies/                tcp_connect · syn · udp · modbus · iec104 · s7comm · enip
+│   ├── strategies/                registry (@register) · tcp_connect · syn · udp · modbus · iec104
+│   │                              s7comm · enip
 │   ├── discovery/                 tcp_ping
 │   ├── capture/                   pcap_reader (pcap + pcapng) · pcap_writer · live_capture
 │   │                              fast_capture (the Rust core's adapter) · pacing
@@ -1252,9 +1253,10 @@ src/pyscan/
 │   │                              identity (a sensor's folder) · uplink (enroll, report, reconnect)
 │   └── output/                    theme (the shared look) · table · json · csv · network_*
 │                                  packet_table · alert_console · baseline_table
-│                                  incident_report · siem · sniff_tui · monitor_tui
+│                                  incident_report · siem · siem_console · sniff_tui · monitor_tui
+│                                  sanitize (device text made inert, for screens and spreadsheets)
 ├── cli/                        main (Typer) · sensor (enroll, run, status) · users (and tokens) · cve
-│                               data (backup, verify, restore) · banner
+│                               data (backup, verify, restore) · banner · __main__ (python -m pyscan)
 └── server/                     the console: a second front end over the same core
     ├── config.py                  one instance: mode, data folder, the names it answers to
     ├── security.py                ★ Host, Origin and session, checked on every request
@@ -1262,6 +1264,7 @@ src/pyscan/
     │                              hashes, service tokens, throttling
     ├── oidc.py                    ★ single sign-on: discovery, PKCE, the ID token's signature and claims
     ├── api.py                     the routes under /api/v1, and the event WebSocket
+    ├── errors.py                  what can go wrong in a request, each kind with its HTTP status
     ├── engine.py                  the use cases: runs, alarms, learning, consent plans, the audit
     ├── jobs.py · events.py        long work on threads; live updates for each client
     ├── store.py                   SQLite, versioned schema: runs, alarms, timeline, assets and
@@ -1449,7 +1452,7 @@ steps.
 ### Definition of done
 
 - [ ] The contract is implemented and wired; `pyscan --help` (and `pyscan strategies`, for a technique) shows it.
-- [ ] Tests sit beside the existing ones for that area. Anything that parses bytes is tested on truncated, oversized and hostile input.
+- [ ] Tests sit beside the existing ones for that area. Anything that parses bytes is tested on truncated, oversized and hostile input, and is added to the corpus of `tests/test_hostile_input.py`.
 - [ ] `make check` passes locally: ruff, mypy, pytest with the coverage gate, bandit, pip-audit.
 - [ ] Nothing was added to the coverage `omit` list.
 - [ ] New techniques are mapped in `attack_ics.py`, and new rules appear in the Detection rules table.
@@ -1482,7 +1485,7 @@ Every push and pull request runs the full set:
 | --- | --- | --- |
 | Lint | ruff (`E,F,I,UP,B,SIM,C4`) | style, bug patterns, modern idiom |
 | Types | **mypy `--strict`** | the whole `src/` tree, no escapes |
-| Tests | pytest · cargo test | **962 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13; 36 Rust tests for the capture core |
+| Tests | pytest · cargo test | **972 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13; 36 Rust tests for the capture core |
 | Coverage | pytest-cov | **94%**, gated — the build fails below 85% |
 | Static analysis | bandit | insecure API use |
 | Semantic analysis | CodeQL | injection and taint flow, weekly as well as per-push |
