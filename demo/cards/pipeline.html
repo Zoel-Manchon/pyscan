@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>From a frame to an alarm</title>
+<link rel="stylesheet" href="hmi.css">
+<style>
+  html, body { width: 1536px; height: 864px; }
+  .head { position: absolute; left: 56px; top: 40px; }
+  .head h1 { font-size: 40px; font-weight: 600; }
+  .head p { font-family: var(--narrow); font-size: 21px; color: var(--steel); margin-top: 6px; }
+  .stage { position: absolute; top: 172px; font-family: var(--narrow); font-size: 18px; color: var(--steel); }
+  .engine { left: 664px; width: 330px; }
+  .then { left: 1300px; width: 190px; padding: 12px 16px; }
+  .then h3 { font-size: 20px; }
+  .alarm-box { left: 1046px; top: 352px; width: 214px; }
+  .alarm-box .tag { display: inline-block; background: var(--critical); color: #fff; font-weight: 600; font-size: 18px; padding: 3px 12px; border-radius: 2px; }
+  .alarm-box h3 { margin-top: 10px; }
+</style>
+</head>
+<body>
+  <div class="head">
+    <h1>From a frame to an alarm</h1>
+    <p>Three independent checks read the same traffic. Any of them can raise the alarm.</p>
+  </div>
+
+  <div class="stage" style="left: 56px;">Traffic</div>
+  <div class="stage" style="left: 344px;">Decoding</div>
+  <div class="stage" style="left: 664px;">Detection</div>
+  <div class="stage" style="left: 1046px;">Alarm</div>
+  <div class="stage" style="left: 1300px;">Response</div>
+
+  <div class="plate" style="left: 56px; top: 330px; width: 240px;">
+    <h3>Frames</h3>
+    <p>A capture file, a live interface, or a sensor. The optional Rust core filters OT ports in the kernel.</p>
+  </div>
+
+  <div class="plate" style="left: 344px; top: 300px; width: 270px;">
+    <h3>Five OT protocols</h3>
+    <p style="margin-bottom: 10px;">Every byte treated as hostile: a broken frame is skipped, never trusted.</p>
+    <span class="chip">Modbus</span><span class="chip">IEC-104</span><span class="chip">S7comm</span>
+    <span class="chip">DNP3</span><span class="chip">EtherNet/IP</span>
+  </div>
+
+  <div class="plate engine" style="top: 216px;">
+    <h3>Rules</h3>
+    <p>Writes, control commands, program downloads, restarts. Mapped to MITRE ATT&amp;CK for ICS.</p>
+  </div>
+  <div class="plate engine" style="top: 384px;">
+    <h3>Learned baseline</h3>
+    <p>Who talks to whom, with which kind of operation. A new pair or a first write is a deviation.</p>
+  </div>
+  <div class="plate engine" style="top: 552px;">
+    <h3>Passive inventory</h3>
+    <p>Role, vendor, product and firmware, read from the traffic. A new device or a changed firmware is a change.</p>
+  </div>
+
+  <div class="plate alarm alarm-box">
+    <span class="tag">&#9670; Critical</span>
+    <h3>One alarm</h3>
+    <p style="color: var(--ink);">Acknowledge it, close it, or accept it into a new baseline.</p>
+  </div>
+
+  <div class="plate then" style="top: 232px;"><h3>Task</h3><p>An owner and a due date</p></div>
+  <div class="plate then" style="top: 352px;"><h3>Incident report</h3><p>Timeline and containment</p></div>
+  <div class="plate then" style="top: 472px;"><h3>SIEM, webhooks</h3><p>To the SOC, as it happens</p></div>
+  <div class="plate then" style="top: 592px;"><h3>Audit log</h3><p>Who acknowledged, who accepted</p></div>
+
+  <div style="position: absolute; left: 56px; right: 56px; bottom: 44px; font-family: var(--narrow); font-size: 19px; color: var(--steel);">
+    Normal traffic stays grey on every screen. Colour means an alarm someone has to look at.
+  </div>
+
+  <svg class="wires" viewBox="0 0 1536 864" width="1536" height="864">
+    <line x1="296" y1="412" x2="344" y2="412" />
+    <path d="M 614 412 C 640 412 640 280 664 280" />
+    <line x1="614" y1="440" x2="664" y2="440" />
+    <path d="M 614 468 C 640 468 640 610 664 610" />
+    <path d="M 994 280 C 1020 280 1020 410 1046 410" />
+    <line x1="994" y1="440" x2="1046" y2="440" />
+    <path d="M 994 610 C 1020 610 1020 470 1046 470" />
+    <path d="M 1260 410 C 1280 410 1280 280 1300 280" />
+    <path d="M 1260 430 L 1300 400" />
+    <path d="M 1260 450 L 1300 520" />
+    <path d="M 1260 470 C 1280 470 1280 640 1300 640" />
+  </svg>
+</body>
+</html>

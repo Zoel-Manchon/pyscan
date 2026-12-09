@@ -1,0 +1,50 @@
+[
+  {
+    "slug": "architecture",
+    "text": "pyscan only listens on the plant floor. At each site, a headless sensor on a SPAN port reports to the console over mutual TLS, and never transmits on the OT side. Analysts work in the desktop app or in a browser, with single sign-on, roles and two-factor. What leaves the console goes to your SIEM, to signed webhooks, to the CMDB, and into compliance evidence."
+  },
+  {
+    "slug": "pipeline",
+    "text": "Every frame is decoded, for Modbus, IEC-104, S7comm, DNP3 and EtherNet/IP, and every byte is treated as hostile. Then three independent checks read the same traffic: rules mapped to MITRE ATT&CK for ICS, a learned baseline of who talks to whom, and a passive inventory of every device. Any of them can raise the alarm. On every screen, normal stays grey. Colour means someone has to look."
+  },
+  {
+    "slug": "learn",
+    "text": "The Lab plays a normal shift and an attack on the same plant. Generate the lab captures, then learn from the normal shift. Every source, destination, protocol and kind of operation becomes an edge of the communication matrix. The HMI reads and writes, the engineering workstation transfers programs, and nothing else is normal."
+  },
+  {
+    "slug": "attack",
+    "text": "Now, replay the attack. A station with no business on this network interrogates the plant, writes to the PLC, resets a controller, then operates and restarts the DNP3 outstation. The banner lights up, critical first. Every alarm says what happened, which ATT&CK technique it is, and what to do next."
+  },
+  {
+    "slug": "deviations",
+    "text": "Back on the baseline, the red cells are deviations: a new talker, an operation a pair never did, and the engineering workstation's first write. That last one comes from a station that belongs here, so no rule would raise it. The baseline does. A change someone planned is accepted into a new version instead, and the audit log records who accepted it."
+  },
+  {
+    "slug": "inventory",
+    "text": "The inventory was built only by listening: role, vendor, product and firmware, each fact marked with where it came from. Nothing was scanned to learn it. A new device, a new protocol or a changed firmware is a change, and it raises an alarm too."
+  },
+  {
+    "slug": "vulnerabilities",
+    "text": "Import the practice feed: three made-up advisories in the NVD's own format. The Vulnerabilities display matches them to the firmware the controllers reported, and flags the one marked as known exploited. Real feeds are carried in as files. Nothing is fetched."
+  },
+  {
+    "slug": "respond",
+    "text": "From any alarm, create a task, with an owner, a due date and a state, and every change audited. Then write the report: the alarms, the ATT&CK mapping, your timeline and the containment steps, in Markdown, ready to file."
+  },
+  {
+    "slug": "integrations",
+    "text": "The same alarms reach the SOC as they happen: CEF or JSON over syslog to your SIEM, and signed webhooks, with retries and a dead-letter queue, for everything else."
+  },
+  {
+    "slug": "compliance",
+    "text": "Compliance shows what pyscan measured, requirement by requirement, for IEC 62443-3-3 and NIS2 Article 21. Anything it cannot see is marked not measured, never covered. It is evidence for an assessment, not the assessment."
+  },
+  {
+    "slug": "trust",
+    "text": "Across sites, the Sensors display shows each sensor's health, version and certificate, and sends remote commands only after you confirm them. Accounts can require two-factor. And the Data display verifies the hash-chained audit log, so a rewritten history shows."
+  },
+  {
+    "slug": "close",
+    "text": "That is pyscan. It learns your plant, catches what departs from it, and leaves evidence behind. It is open source, and the same lab is waiting in the console."
+  }
+]

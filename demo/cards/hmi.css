@@ -1,0 +1,45 @@
+/* The demo's cards and diagrams, in the console's own HMI language (console.css):
+   grey for everything normal, colour only for an alarm. Same tokens, larger type
+   for video. */
+:root {
+  --ground: #2A2F34;
+  --panel: #353B41;
+  --raised: #40474E;
+  --line: #5A636C;
+  --steel: #97A1AB;
+  --ink: #E4E7EA;
+  --signal: #6AA6DE;
+  --critical: #E5484D;
+  --font: "Bahnschrift", "DIN Alternate", "D-DIN", "Barlow", "Segoe UI", system-ui, sans-serif;
+  --narrow: "Bahnschrift SemiCondensed", "DIN Condensed", "Barlow Semi Condensed", var(--font);
+  --mono: "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { overflow: hidden; background: var(--ground); color: var(--ink); font-family: var(--font); }
+body { position: relative; }
+
+/* A device or a stage: a flat plate, like a faceplate on an HMI screen. */
+.plate {
+  position: absolute; background: var(--panel); border: 1px solid var(--line); border-radius: 2px;
+  padding: 14px 18px;
+}
+.plate h3 { font-size: 22px; font-weight: 600; line-height: 1.2; }
+.plate p { font-family: var(--narrow); font-size: 18px; color: var(--steel); line-height: 1.35; margin-top: 4px; }
+.plate.quiet { background: transparent; border-style: dashed; }
+.plate.alarm { border: 2px solid var(--critical); background: color-mix(in srgb, var(--critical) 14%, var(--panel)); }
+.plate.alarm h3 { color: #fff; }
+
+.chip {
+  display: inline-block; padding: 4px 10px; margin: 0 6px 8px 0; border: 1px solid var(--line);
+  border-radius: 2px; background: var(--raised); font-family: var(--narrow); font-size: 18px; color: var(--ink);
+}
+.chip.alarm { border-color: var(--critical); color: #fff; background: color-mix(in srgb, var(--critical) 22%, var(--panel)); }
+.chip b { font-weight: 600; }
+
+.zone-label { position: absolute; font-family: var(--narrow); font-size: 18px; color: var(--steel); }
+.diamond::before { content: "\25C6"; color: var(--critical); margin-right: 8px; }
+
+svg.wires { position: absolute; inset: 0; pointer-events: none; }
+svg.wires line, svg.wires path { stroke: var(--steel); stroke-width: 2; fill: none; }
+svg.wires .alarm { stroke: var(--critical); stroke-width: 3; stroke-dasharray: 10 7; }
+svg.wires text { fill: var(--steel); font-family: var(--narrow); font-size: 17px; }
