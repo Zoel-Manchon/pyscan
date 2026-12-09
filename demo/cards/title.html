@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Title card</title>
+<link rel="stylesheet" href="hmi.css">
+<style>
+  html, body { width: 1920px; height: 1080px; }
+  .bar { position: absolute; left: 0; right: 0; top: 0; height: 96px; background: var(--panel); border-bottom: 1px solid var(--line);
+         display: flex; align-items: center; padding: 0 72px; gap: 28px; }
+  .bar .mark { font-size: 34px; font-weight: 600; }
+  .bar .where { font-family: var(--narrow); font-size: 22px; color: var(--steel); }
+  .bar .alarm { margin-left: auto; display: flex; align-items: center; gap: 18px; font-family: var(--narrow); font-size: 24px; }
+  .bar .alarm .tag { background: var(--critical); color: #fff; font-weight: 600; padding: 6px 16px; border-radius: 2px; }
+  .bar .alarm .what { color: var(--ink); }
+  .main { position: absolute; left: 72px; right: 72px; top: 300px; }
+  h1 { font-size: 104px; font-weight: 600; line-height: 1.04; letter-spacing: -1px; max-width: 1400px; }
+  .sub { font-family: var(--narrow); font-size: 34px; color: var(--steel); line-height: 1.4; margin-top: 40px; max-width: 1300px; }
+  .foot { position: absolute; left: 72px; right: 72px; bottom: 64px; padding-top: 24px; border-top: 1px solid var(--line);
+          display: flex; justify-content: space-between; font-family: var(--narrow); font-size: 24px; color: var(--steel); }
+</style>
+</head>
+<body>
+  <div class="bar">
+    <span class="mark">pyscan</span>
+    <span class="where">OT intrusion detection</span>
+    <span class="alarm"><span class="tag">&#9670; Critical</span><span class="what">10.10.30.15 &#8594; 10.10.30.21 Modbus: a write from a source that never wrote</span></span>
+  </div>
+  <div class="main">
+    <h1>Who is writing to your PLCs?</h1>
+    <p class="sub">pyscan learns how your plant talks, and raises an alarm when something else does. Modbus, IEC-104, S7comm, DNP3 and EtherNet/IP, in one console.</p>
+  </div>
+  <div class="foot">
+    <span>Recorded on the running console, with lab traffic only</span>
+    <span>github.com/Zoel-Manchon/pyscan</span>
+  </div>
+</body>
+</html>

@@ -1,0 +1,36 @@
+{
+  "app": {
+    "name": "pyscan",
+    "baseUrl": "http://127.0.0.1:8750",
+    "boot": "./demo/boot.sh",
+    "healthPath": "/login",
+    "readyText": "Overview",
+    "launchUrlFile": "./demo/out/launch-url.txt"
+  },
+  "auth": {
+    "mode": "none"
+  },
+  "brand": {
+    "name": "pyscan",
+    "color": "#E5484D",
+    "pronunciation": "pyscan"
+  },
+  "voice": {
+    "provider": "elevenlabs",
+    "voiceId": "nPczCjzI2devNBz1zQrb",
+    "model": "eleven_v3",
+    "sttLang": "en"
+  },
+  "anonymize": {
+    "enabled": false
+  },
+  "record": {
+    "viewport": [1536, 864],
+    "output": [1920, 1080],
+    "locale": "en-GB"
+  },
+  "publish": {
+    "kit": true,
+    "upload": null
+  }
+}

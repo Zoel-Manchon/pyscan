@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Where pyscan sits</title>
+<link rel="stylesheet" href="hmi.css">
+<style>
+  html, body { width: 1536px; height: 864px; }
+  .head { position: absolute; left: 56px; top: 40px; }
+  .head h1 { font-size: 40px; font-weight: 600; }
+  .head p { font-family: var(--narrow); font-size: 21px; color: var(--steel); margin-top: 6px; }
+
+  .site { position: absolute; left: 56px; width: 520px; border: 1px solid var(--line); border-radius: 2px; padding: 46px 18px 14px; }
+  .site .name { position: absolute; left: 18px; top: 12px; font-size: 20px; font-weight: 600; }
+  .site .name span { font-family: var(--narrow); font-weight: 400; color: var(--steel); margin-left: 8px; }
+  .sensor { left: auto; right: 18px; width: 170px; }
+
+  .console { left: 704px; top: 262px; width: 380px; height: 392px; padding: 18px 22px; }
+  .console h3 { font-size: 26px; }
+  .console ul { list-style: none; margin-top: 14px; }
+  .console li { font-family: var(--narrow); font-size: 19px; color: var(--ink); padding: 9px 0; border-top: 1px solid var(--line); }
+  .console li span { color: var(--steel); }
+
+  .out { left: 1184px; width: 296px; }
+</style>
+</head>
+<body>
+  <div class="head">
+    <h1>Where pyscan sits</h1>
+    <p>It only listens on the plant floor. Everything it sends leaves from the console, and is confirmed and audited.</p>
+  </div>
+
+  <!-- Site A: the lab plant, with the station that has no business there -->
+  <div class="site" style="top: 150px; height: 360px;">
+    <div class="name">Site A <span>control network</span></div>
+    <div style="width: 300px;">
+      <span class="chip"><b>HMI</b></span>
+      <span class="chip"><b>Engineering</b> workstation</span>
+      <span class="chip"><b>PLC</b> · Modbus</span>
+      <span class="chip"><b>Controller</b> · EtherNet/IP</span>
+      <span class="chip"><b>RTU</b> · IEC-104</span>
+      <span class="chip"><b>Outstation</b> · DNP3</span>
+    </div>
+    <span class="chip alarm" style="position: absolute; left: 18px; top: 296px;"><span class="diamond"></span>Unknown station</span>
+    <div class="plate sensor" style="top: 120px;">
+      <h3>Sensor</h3>
+      <p>Headless, on a SPAN port. Never transmits on the OT side.</p>
+    </div>
+  </div>
+
+  <!-- Site B -->
+  <div class="site" style="top: 540px; height: 210px;">
+    <div class="name">Site B <span>substation</span></div>
+    <div style="width: 300px;">
+      <span class="chip"><b>RTU</b> · IEC-104</span>
+      <span class="chip"><b>CPU</b> · S7comm</span>
+      <span class="chip"><b>Outstation</b> · DNP3</span>
+    </div>
+    <div class="plate sensor" style="top: 40px;">
+      <h3>Sensor</h3>
+      <p>Same software, its own certificate.</p>
+    </div>
+  </div>
+
+  <!-- The console -->
+  <div class="plate" style="left: 704px; top: 150px; width: 380px; padding: 12px 22px;">
+    <h3>Analysts</h3>
+    <p>Desktop app or browser · single sign-on, roles, two-factor</p>
+  </div>
+  <div class="plate console">
+    <h3>pyscan console</h3>
+    <ul>
+      <li>Decodes <span>Modbus, IEC-104, S7comm, DNP3, EtherNet/IP</span></li>
+      <li>Rules <span>·</span> learned baseline <span>·</span> passive inventory</li>
+      <li>Alarms, tasks, incident reports</li>
+      <li>Sites and sensors: enrolment, health, remote commands</li>
+      <li>Backups, retention, a hash-chained audit log</li>
+    </ul>
+  </div>
+  <div class="plate quiet" style="left: 704px; top: 704px; width: 380px; padding: 12px 22px;">
+    <h3>Advisory feeds</h3>
+    <p>NVD and CISA KEV, carried in as files: nothing is fetched</p>
+  </div>
+
+  <!-- What leaves the console -->
+  <div class="plate out" style="top: 262px;"><h3>SIEM</h3><p>CEF or JSON, over syslog</p></div>
+  <div class="plate out" style="top: 366px;"><h3>Webhooks</h3><p>Signed, retried, dead-lettered</p></div>
+  <div class="plate out" style="top: 470px;"><h3>CMDB</h3><p>The inventory, as CSV or JSON</p></div>
+  <div class="plate out" style="top: 574px;"><h3>Compliance</h3><p>IEC 62443-3-3 and NIS2 evidence</p></div>
+
+  <svg class="wires" viewBox="0 0 1536 864" width="1536" height="864">
+    <!-- the intruder reaching the PLC: the only colour on the page -->
+    <path class="alarm" d="M 240 461 L 366 461 L 366 252 L 196 252" />
+    <path d="M 206 244 L 194 252 L 206 260" style="stroke: var(--critical); stroke-width: 3;" />
+    <!-- sensors to the console, over mutual TLS -->
+    <path d="M 558 335 C 630 335 640 420 704 420" />
+    <path d="M 558 640 C 640 640 640 520 704 520" />
+    <text x="596" y="474">mutual TLS</text>
+    <!-- analysts, feeds -->
+    <line x1="894" y1="218" x2="894" y2="262" />
+    <line x1="894" y1="654" x2="894" y2="704" />
+    <!-- outputs -->
+    <path d="M 1084 320 L 1184 310" />
+    <path d="M 1084 400 L 1184 414" />
+    <path d="M 1084 480 L 1184 518" />
+    <path d="M 1084 560 L 1184 622" />
+  </svg>
+</body>
+</html>

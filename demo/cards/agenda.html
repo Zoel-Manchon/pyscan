@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Agenda card</title>
+<link rel="stylesheet" href="hmi.css">
+<style>
+  html, body { width: 1920px; height: 1080px; }
+  .head { position: absolute; left: 72px; top: 96px; }
+  .head h1 { font-size: 64px; font-weight: 600; }
+  .head p { font-family: var(--narrow); font-size: 30px; color: var(--steel); margin-top: 12px; }
+  ol { position: absolute; left: 72px; right: 72px; top: 330px; list-style: none;
+       display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: repeat(3, auto); grid-auto-flow: column;
+       column-gap: 96px; row-gap: 0; counter-reset: step; }
+  li { counter-increment: step; display: grid; grid-template-columns: 64px 1fr; align-items: baseline;
+       padding: 26px 0; border-top: 1px solid var(--line); }
+  li::before { content: counter(step); font-family: var(--narrow); font-size: 30px; color: var(--steel); }
+  li b { font-size: 36px; font-weight: 600; }
+  li span { display: block; grid-column: 2; font-family: var(--narrow); font-size: 25px; color: var(--steel); margin-top: 6px; }
+</style>
+</head>
+<body>
+  <div class="head">
+    <h1>One shift, from normal to attacked</h1>
+    <p>The lab plays both, so nothing here touches a real network.</p>
+  </div>
+  <ol>
+    <li><b>Where pyscan sits</b><span>Sensors, the console, what leaves it</span></li>
+    <li><b>Learn the normal shift</b><span>Who talks to whom, and how</span></li>
+    <li><b>Catch the attack</b><span>Rules and the baseline, mapped to ATT&amp;CK</span></li>
+    <li><b>Know every device</b><span>The passive inventory, and its advisories</span></li>
+    <li><b>Respond</b><span>Tasks, the incident report, the SIEM</span></li>
+    <li><b>Show the evidence</b><span>IEC 62443, NIS2, an audit log you can verify</span></li>
+  </ol>
+</body>
+</html>

@@ -1,0 +1,14 @@
+[
+  {
+    "slug": "warmup",
+    "text": "This first sentence only warms up the voice, and is cut before the video is assembled."
+  },
+  {
+    "slug": "welcome",
+    "text": "Who is writing to your PLCs? This is PyScan: intrusion detection for industrial networks, recorded on the running console."
+  },
+  {
+    "slug": "intro",
+    "text": "In the next few minutes: where PyScan sits, how it learns a normal shift, how it catches an attack, what it knows about every device, how you respond, and the evidence it leaves for an auditor. All of it on lab traffic, so nothing touches a real plant."
+  }
+]
