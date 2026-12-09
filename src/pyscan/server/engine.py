@@ -199,7 +199,8 @@ class Engine:
         self.webhooks = WebhookHub(self.store, self.bus, site=config.site)
         self.bus.listen(self.webhooks.observe)
         self.maintenance = Maintenance(self.store, self.captures, self.bus,
-                                       folder=str(config.data_dir) if config.local_paths else None)
+                                       folder=str(config.data_dir) if config.local_paths else None,
+                                       siem=self.siem.submit)
         self._detectors: dict[int, Detector] = {}
         abandoned = self.store.abandon_running()
         if abandoned:

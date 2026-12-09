@@ -2,7 +2,7 @@
 // Each display is a module in js/screens; this file only routes between them
 // and keeps the three always-visible strips current.
 
-import { accountChip, applyPermissions, can, changePassword } from "./js/account.js";
+import { accountChip, applyPermissions, can, changePassword, twoFactor } from "./js/account.js";
 import { connect, get, link, on, post } from "./js/api.js";
 import { PRIORITIES, SHAPE, WORD, clock, count, h, plural, problem, replace, severityBadge, toast } from "./js/dom.js";
 import { routeText } from "./js/deviations.js";
@@ -246,7 +246,8 @@ function signedOut() {
 async function recheck() {
   try {
     const me = await get("/session");
-    if (me.permissions.join() !== shell.me.permissions.join() || me.must_change !== shell.me.must_change) {
+    if (me.permissions.join() !== shell.me.permissions.join() || me.must_change !== shell.me.must_change
+      || me.must_enroll !== shell.me.must_enroll) {
       window.location.reload();
     }
   } catch {
@@ -267,6 +268,12 @@ async function start() {
     // A one-time password: nothing else is allowed until it is changed.
     document.getElementById("display").append(h("p", { class: "muted" }, "Choose your password to go on."));
     if (await changePassword(shell.me, { forced: true })) window.location.reload();
+    return null;
+  }
+  if (shell.me.must_enroll) {
+    // The policy asks this account for a second factor: nothing else until it has one.
+    document.getElementById("display").append(h("p", { class: "muted" }, "Set up two-factor sign-in to go on."));
+    if (await twoFactor(shell.me, { forced: true })) window.location.reload();
     return null;
   }
   applyPermissions(shell.me);

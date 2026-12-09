@@ -60,6 +60,7 @@ from typing import Any
 from pyscan.domain.inventory import Change, Sighting, stronger_role
 from pyscan.domain.ot_detect import Alert
 from pyscan.domain.vulns import Advisory, KnownExploited
+from pyscan.server import auditchain
 
 Row = dict[str, Any]
 
@@ -394,6 +395,25 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )""",
         "CREATE INDEX webhook_deliveries_due ON webhook_deliveries (state, next_at)",
     ),
+    # 9: a hash chain over the audit log, second factors for local accounts, and each sensor's health.
+    (
+        "ALTER TABLE audit ADD COLUMN prev_hash TEXT",
+        "ALTER TABLE audit ADD COLUMN hash TEXT",
+        "ALTER TABLE users ADD COLUMN mfa_secret TEXT",
+        "ALTER TABLE users ADD COLUMN mfa_pending TEXT",
+        "ALTER TABLE users ADD COLUMN mfa_enabled_at REAL",
+        "ALTER TABLE users ADD COLUMN mfa_last_step INTEGER",
+        """CREATE TABLE mfa_recovery (
+            id {pk},
+            user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+            code_hash TEXT NOT NULL,
+            used_at REAL
+        )""",
+        "CREATE INDEX mfa_recovery_user ON mfa_recovery (user_id)",
+        "ALTER TABLE sensors ADD COLUMN software TEXT",
+        "ALTER TABLE sensors ADD COLUMN health TEXT",
+        "ALTER TABLE sensors ADD COLUMN health_since REAL",
+    ),
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -467,6 +487,7 @@ class Store:
             self._db.execute("PRAGMA journal_mode = WAL")
             self._db.execute("PRAGMA synchronous = NORMAL")
             self._migrate()
+            self.seal_audit()
         except sqlite3.Error as exc:
             self._db.close()
             raise StoreError(f"Cannot use the database at {path}: {exc}.") from exc
@@ -729,14 +750,89 @@ class Store:
                 "unacknowledged": int(waiting["n"]) if waiting else 0}
 
     # -- audit --------------------------------------------------------------
+    @contextmanager
+    def _write_tx(self) -> Iterator[sqlite3.Connection]:
+        """A transaction that holds the database's write lock from its first statement.
+
+        The audit chain reads the newest hash and appends after it; another
+        process (a `pyscan users` or `pyscan data` command) appending between
+        the two would fork the chain, so the lock is taken before the read.
+        """
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._db
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+            self._db.execute("COMMIT")
+
+    @staticmethod
+    def _append_audit(db: sqlite3.Connection, at: float, site: str, actor: Actor, action: str, target: str,
+                      detail: dict[str, Any]) -> int:
+        last = db.execute("SELECT hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
+        if last is not None:
+            prev = last[0] or auditchain.GENESIS
+        else:
+            anchor = db.execute("SELECT value FROM settings WHERE key = ?", (auditchain.ANCHOR,)).fetchone()
+            prev = _loads(anchor[0])["hash"] if anchor else auditchain.GENESIS
+        text = _dumps(detail)
+        row_id = int(db.execute(
+            "INSERT INTO audit (at, site, principal, remote, action, target, detail, prev_hash) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            (at, site, actor.principal, actor.remote, action, target, text, prev),
+        ).fetchone()[0])
+        digest = auditchain.row_hash(prev, {"id": row_id, "at": at, "site": site, "principal": actor.principal,
+                                            "remote": actor.remote, "action": action, "target": target,
+                                            "detail": text})
+        db.execute("UPDATE audit SET hash = ? WHERE id = ?", (digest, row_id))
+        return row_id
+
     def audit(self, actor: Actor, action: str, target: str = "", /, **detail: Any) -> int:
-        with self._tx() as db:
-            row = db.execute(
-                "INSERT INTO audit (at, site, principal, remote, action, target, detail) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
-                (time.time(), self.site, actor.principal, actor.remote, action, target, _dumps(detail)),
-            ).fetchone()
-        return int(row[0])
+        with self._write_tx() as db:
+            return self._append_audit(db, time.time(), self.site, actor, action, target, detail)
+
+    def seal_audit(self) -> int:
+        """Chain the rows written before the chain existed (schema 8 and older), in order; returns how many.
+
+        This runs once, the first time a database with the chain is opened. Later,
+        a row without a hash is not sealed: it was written around pyscan, and
+        `auditchain.verify` names it.
+        """
+        with self._write_tx() as db:
+            done = db.execute("SELECT value FROM settings WHERE key = ?", (auditchain.SEALED,)).fetchone()
+            if done is not None:
+                return 0
+            rows = db.execute("SELECT * FROM audit WHERE hash IS NULL ORDER BY id").fetchall()
+            db.execute("INSERT INTO settings (key, value) VALUES (?, ?)",
+                       (auditchain.SEALED, _dumps({"at": time.time(), "rows": len(rows)})))
+            if not rows:
+                return 0
+            first = int(rows[0]["id"])
+            before = db.execute("SELECT hash FROM audit WHERE id < ? ORDER BY id DESC LIMIT 1", (first,)).fetchone()
+            prev = before[0] if before is not None and before[0] else auditchain.GENESIS
+            for row in rows:
+                digest = auditchain.row_hash(prev, dict(row))
+                db.execute("UPDATE audit SET prev_hash = ?, hash = ? WHERE id = ?", (prev, digest, row["id"]))
+                prev = digest
+        return len(rows)
+
+    def audit_chain(self) -> Iterator[Row]:
+        """Every audit row, oldest first, a page at a time: for walking the chain without holding it all."""
+        after = 0
+        while True:
+            page = self._all("SELECT * FROM audit WHERE id > ? ORDER BY id LIMIT 1000", (after,))
+            if not page:
+                return
+            yield from page
+            after = int(page[-1]["id"])
+
+    def audit_anchor(self) -> Row | None:
+        anchor = self.get_setting(auditchain.ANCHOR)
+        return anchor if isinstance(anchor, dict) else None
+
+    def audit_head(self) -> Row | None:
+        return self._one("SELECT id, at, hash FROM audit ORDER BY id DESC LIMIT 1")
 
     def audit_log(self, limit: int = 200, before: int | None = None) -> list[Row]:
         rows = self._all(
@@ -777,6 +873,44 @@ class Store:
     def set_user_role(self, user_id: int, role: str) -> None:
         with self._tx() as db:
             db.execute("UPDATE users SET role = ? WHERE id = ?", (role, user_id))
+
+    # -- second factors ---------------------------------------------------------------
+    def set_mfa_pending(self, user_id: int, secret: str | None) -> None:
+        with self._tx() as db:
+            db.execute("UPDATE users SET mfa_pending = ? WHERE id = ?", (secret, user_id))
+
+    def enable_mfa(self, user_id: int, secret: str, step: int, recovery: list[str], now: float) -> None:
+        """Turn the pending secret on, with the step its first code used and fresh recovery code hashes."""
+        with self._tx() as db:
+            db.execute("UPDATE users SET mfa_secret = ?, mfa_pending = NULL, mfa_enabled_at = ?, mfa_last_step = ? "
+                       "WHERE id = ?", (secret, now, step, user_id))
+            db.execute("DELETE FROM mfa_recovery WHERE user_id = ?", (user_id,))
+            db.executemany("INSERT INTO mfa_recovery (user_id, code_hash) VALUES (?, ?)",
+                           [(user_id, code) for code in recovery])
+
+    def clear_mfa(self, user_id: int) -> None:
+        with self._tx() as db:
+            db.execute("UPDATE users SET mfa_secret = NULL, mfa_pending = NULL, mfa_enabled_at = NULL, "
+                       "mfa_last_step = NULL WHERE id = ?", (user_id,))
+            db.execute("DELETE FROM mfa_recovery WHERE user_id = ?", (user_id,))
+
+    def use_mfa_step(self, user_id: int, step: int) -> bool:
+        """Record a step's code as used; False when that step, or a later one, was used already."""
+        with self._tx() as db:
+            row = db.execute("UPDATE users SET mfa_last_step = ? WHERE id = ? AND (mfa_last_step IS NULL OR "
+                             "mfa_last_step < ?) RETURNING id", (step, user_id, step)).fetchone()
+        return row is not None
+
+    def use_recovery(self, user_id: int, code_hash: str, now: float) -> bool:
+        with self._tx() as db:
+            row = db.execute("UPDATE mfa_recovery SET used_at = ? WHERE id = (SELECT id FROM mfa_recovery WHERE "
+                             "user_id = ? AND code_hash = ? AND used_at IS NULL LIMIT 1) RETURNING id",
+                             (now, user_id, code_hash)).fetchone()
+        return row is not None
+
+    def recovery_left(self, user_id: int) -> int:
+        row = self._one("SELECT COUNT(*) AS n FROM mfa_recovery WHERE user_id = ? AND used_at IS NULL", (user_id,))
+        return int(row["n"]) if row else 0
 
     def set_user_password(self, user_id: int, password: str, *, must_change: bool) -> None:
         with self._tx() as db:
@@ -1431,9 +1565,32 @@ class Store:
                 counts["scan_results"] = db.execute(
                     "DELETE FROM scan_results WHERE run_id IN (SELECT id FROM runs WHERE ended_at IS NOT NULL "
                     "AND ended_at < ?)", (work,)).rowcount
-            if audit is not None:
-                counts["audit"] = db.execute("DELETE FROM audit WHERE at < ?", (audit,)).rowcount
+        if audit is not None:
+            counts["audit"] = self._purge_audit(audit)
         return counts
+
+    def _purge_audit(self, before: float) -> int:
+        """Drop the audit rows older than a time, keeping the chain whole.
+
+        Rows go from the oldest up to the newest one older than the cutoff, so
+        what stays is one unbroken run. The hash of the last row dropped is kept
+        as the anchor the first remaining row chains from, and an
+        `audit.purge` row records the cut, inside the chain.
+        """
+        with self._write_tx() as db:
+            last = db.execute("SELECT id, at, hash FROM audit WHERE at < ? ORDER BY id DESC LIMIT 1",
+                              (before,)).fetchone()
+            if last is None:
+                return 0
+            count = int(db.execute("SELECT COUNT(*) FROM audit WHERE id <= ?", (last["id"],)).fetchone()[0])
+            anchor = {"hash": last["hash"] or auditchain.GENESIS, "id": int(last["id"]), "at": last["at"],
+                      "purged_at": time.time(), "rows": count}
+            db.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
+                       "ON CONFLICT (key) DO UPDATE SET value = excluded.value", (auditchain.ANCHOR, _dumps(anchor)))
+            db.execute("DELETE FROM audit WHERE id <= ?", (last["id"],))
+            self._append_audit(db, time.time(), self.site, SYSTEM, "audit.purge", f"{count} rows",
+                               {"rows": count, "anchor": anchor["hash"], "through": anchor["id"]})
+        return count
 
     def old_captures(self, before: float) -> list[Row]:
         """Captures the console made (recorded, uploaded, the lab's) before a time, in every site, but not one

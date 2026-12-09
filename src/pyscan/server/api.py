@@ -40,6 +40,7 @@ from pyscan.server.accounts import (
     ROLE_WORDS,
     TOKEN_ROLES,
     Accounts,
+    CodeNeeded,
     Role,
     Session,
 )
@@ -226,6 +227,15 @@ class SensorLearnIn(BaseModel):
 class SignInIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=MAX_NAME)
     password: str = Field(..., min_length=1, max_length=MAX_PASSWORD)
+    code: str | None = Field(None, max_length=32)
+
+
+class CodeIn(BaseModel):
+    code: str = Field(..., min_length=1, max_length=32)
+
+
+class MfaPolicyIn(BaseModel):
+    policy: Literal["off", "managers", "everyone"]
 
 
 class PasswordIn(BaseModel):
@@ -289,6 +299,8 @@ def requires(permission: Permission) -> Callable[[Request], Actor]:
         if principal is None or not principal.can(permission):
             if principal is not None and principal.must_change:
                 raise HTTPException(403, "Choose a new password first: the one you signed in with was for once only.")
+            if principal is not None and principal.must_enroll:
+                raise HTTPException(403, "Set up two-factor sign-in first: this console asks it of your account.")
             raise HTTPException(403, f"This needs the {permission.value} permission, which your role does not have.")
         return actor_of(request.scope)
 
@@ -358,6 +370,8 @@ def build_app(engine: Engine, auth: Authenticator) -> FastAPI:
         body: dict[str, Any] = {"detail": str(exc)}
         if isinstance(exc, ConfirmationRequired):
             body["plan"] = exc.plan
+        if isinstance(exc, CodeNeeded):
+            body["second_factor"] = True
         return JSONResponse(body, status_code=exc.status)
 
     # -- the page -----------------------------------------------------------
@@ -490,6 +504,7 @@ def build_app(engine: Engine, auth: Authenticator) -> FastAPI:
             "permissions": sorted(p.value for p in principal.permissions),
             "source": principal.source,
             "must_change": principal.must_change,
+            "must_enroll": principal.must_enroll,
             "accounts": accounts is not None,
             "sso": sso_label(),
             "roles": [{"role": role.value, "permissions": sorted(p.value for p in ROLE_PERMISSIONS[role]),
@@ -500,9 +515,10 @@ def build_app(engine: Engine, auth: Authenticator) -> FastAPI:
     @app.post("/api/v1/session", status_code=201)
     async def sign_in(request: Request, body: SignInIn) -> Response:
         accounts = need_accounts()
-        session = await run_in_threadpool(accounts.sign_in, body.name, body.password, remote_of(request.scope))
-        response = JSONResponse({"name": session.principal.name, "must_change": session.principal.must_change},
-                                status_code=201)
+        session = await run_in_threadpool(accounts.sign_in, body.name, body.password, remote_of(request.scope),
+                                          body.code)
+        response = JSONResponse({"name": session.principal.name, "must_change": session.principal.must_change,
+                                 "must_enroll": session.principal.must_enroll}, status_code=201)
         return with_cookie(response, session)
 
     @app.delete("/api/v1/session", status_code=204)
@@ -551,6 +567,38 @@ def build_app(engine: Engine, auth: Authenticator) -> FastAPI:
         accounts = need_accounts()
         return await run_in_threadpool(accounts.reset_password, user_id, actor)
 
+    @app.post("/api/v1/users/{user_id}/mfa/reset")
+    async def reset_mfa(user_id: int, actor: Manager) -> dict[str, Any]:
+        accounts = need_accounts()
+        return await run_in_threadpool(accounts.reset_mfa, user_id, actor)
+
+    @app.get("/api/v1/mfa/policy")
+    async def mfa_policy(_actor: Manager) -> dict[str, Any]:
+        return {"policy": need_accounts().mfa_policy()}
+
+    @app.put("/api/v1/mfa/policy")
+    async def set_mfa_policy(body: MfaPolicyIn, actor: Manager) -> dict[str, Any]:
+        accounts = need_accounts()
+        return {"policy": await run_in_threadpool(accounts.set_mfa_policy, body.policy, actor)}
+
+    @app.get("/api/v1/session/mfa")
+    async def my_mfa(request: Request, _actor: SignedIn) -> dict[str, Any]:
+        return need_accounts().mfa_status(_principal(request))
+
+    @app.post("/api/v1/session/mfa", status_code=201)
+    async def start_mfa(request: Request, _actor: SignedIn) -> dict[str, Any]:
+        return await run_in_threadpool(need_accounts().start_mfa, _principal(request), remote_of(request.scope))
+
+    @app.post("/api/v1/session/mfa/confirm")
+    async def confirm_mfa(request: Request, body: CodeIn, _actor: SignedIn) -> dict[str, Any]:
+        return await run_in_threadpool(need_accounts().confirm_mfa, _principal(request), body.code,
+                                       remote_of(request.scope))
+
+    @app.post("/api/v1/session/mfa/disable", status_code=204)
+    async def disable_mfa(request: Request, body: CodeIn, _actor: SignedIn) -> Response:
+        await run_in_threadpool(need_accounts().disable_mfa, _principal(request), body.code, remote_of(request.scope))
+        return Response(status_code=204)
+
     @app.delete("/api/v1/users/{user_id}/sessions")
     async def end_sessions(user_id: int, actor: Manager) -> dict[str, Any]:
         accounts = need_accounts()
@@ -569,6 +617,14 @@ def build_app(engine: Engine, auth: Authenticator) -> FastAPI:
     @app.post("/api/v1/retention/purge")
     async def purge_now(actor: Manager) -> dict[str, Any]:
         return await run_in_threadpool(engine.maintenance.purge, actor)
+
+    @app.get("/api/v1/audit/chain")
+    async def audit_chain(_actor: Manager) -> dict[str, Any]:
+        return await run_in_threadpool(engine.maintenance.chain)
+
+    @app.put("/api/v1/audit/chain/export")
+    async def audit_head_export(body: EnabledIn, actor: Manager) -> dict[str, Any]:
+        return await run_in_threadpool(engine.maintenance.set_head_export, body.enabled, actor)
 
     # -- service tokens -------------------------------------------------------
     @app.get("/api/v1/tokens")

@@ -25,6 +25,12 @@ the person at the keyboard, with every permission.
   without a person's account. A token holds a role up to analyst: it can never
   transmit or manage. It is shown once, kept as a hash, may expire, and is
   revoked with one click; each is audited.
+- A local account may add a second factor: an authenticator app's six-digit
+  code (TOTP, RFC 6238), with ten single-use recovery codes kept as hashes.
+  An administrator may require it of administrators or of everyone; an
+  account that must and has not yet gets a session with no permission until
+  it sets one up. Wrong codes count against the same limits as wrong
+  passwords. SSO accounts are left to the identity provider's own MFA.
 - The last enabled administrator cannot be demoted or disabled, so the
   console never locks itself out; the launch link `pyscan server` prints is
   the way back in for whoever can read the server's output.
@@ -45,6 +51,7 @@ from enum import StrEnum
 from typing import Any
 
 from pyscan.adapters.output.sanitize import safe_text
+from pyscan.server import qr, totp
 from pyscan.server.errors import ConsoleError, EngineError, NotFound
 from pyscan.server.events import EventBus
 from pyscan.server.store import Actor, Row, Store
@@ -97,6 +104,7 @@ class Principal:
     user_id: int | None = None
     source: str = "launch"  # launch, local or sso
     must_change: bool = False
+    must_enroll: bool = False  # the policy asks this account for a second factor it has not set up
 
     def can(self, permission: Permission) -> bool:
         return permission in self.permissions
@@ -116,6 +124,12 @@ class SignInRefused(ConsoleError):
 
 class SlowDown(ConsoleError):
     status = 429
+
+
+class CodeNeeded(SignInRefused):
+    """The password was right; the second factor is still to come. The page asks for it and sends both again."""
+
+    code = "second_factor"
 
 
 # -- passwords -------------------------------------------------------------
@@ -193,17 +207,30 @@ def parse_role(text: str) -> Role:
         raise AccountError(f"There is no role {text!r}: choose {', '.join(role.value for role in Role)}.") from exc
 
 
-def principal_for(user: Row) -> Principal:
-    """The principal an account's sessions carry right now: none of its permissions while it must change."""
+MFA_POLICIES = ("off", "managers", "everyone")
+
+
+def mfa_required(user: Row, policy: str) -> bool:
+    """Whether the policy asks this account for a second factor: local accounts only."""
+    if user.get("source") != "local" or policy == "off":
+        return False
+    return policy == "everyone" or Permission.MANAGE in ROLE_PERMISSIONS[Role(user["role"])]
+
+
+def principal_for(user: Row, policy: str = "off") -> Principal:
+    """The principal an account's sessions carry right now: none of its permissions while it must change its
+    password, or set up a second factor the policy asks for."""
     role = Role(user["role"])
     must_change = bool(user["must_change"])
+    must_enroll = mfa_required(user, policy) and not user.get("mfa_enabled_at")
     return Principal(
         name=user["name"],
-        permissions=frozenset() if must_change else ROLE_PERMISSIONS[role],
+        permissions=frozenset() if must_change or must_enroll else ROLE_PERMISSIONS[role],
         role=role.value,
         user_id=int(user["id"]),
         source=user["source"],
         must_change=must_change,
+        must_enroll=must_enroll,
     )
 
 
@@ -487,6 +514,7 @@ class Accounts:
             "role": user["role"],
             "source": user["source"],
             "must_change": bool(user["must_change"]),
+            "mfa": bool(user.get("mfa_enabled_at")),
             "created_at": user["created_at"],
             "created_by": safe_text(user["created_by"]),
             "last_login": user["last_login"],
@@ -500,7 +528,10 @@ class Accounts:
         user = self.store.user_by_id(user_id)
         if user is None or user["disabled_at"] is not None:
             return None
-        return principal_for(user)
+        return self._principal(user)
+
+    def _principal(self, user: Row) -> Principal:
+        return principal_for(user, self.mfa_policy())
 
     def _user(self, user_id: int) -> Row:
         user = self.store.user_by_id(user_id)
@@ -509,8 +540,9 @@ class Accounts:
         return user
 
     # -- signing in ----------------------------------------------------------
-    def sign_in(self, name: str, password: str, remote: str) -> Session:
-        """A session for the right name and password; one sentence, the same for every wrong one, otherwise."""
+    def sign_in(self, name: str, password: str, remote: str, code: str | None = None) -> Session:
+        """A session for the right name and password (and code, once a second factor is set up); one sentence,
+        the same for every wrong one, otherwise."""
         key = name.strip().lower()[:MAX_NAME]
         wait = max(self.by_name.wait(key), self.by_remote.wait(remote))
         if wait > 0:
@@ -523,8 +555,115 @@ class Accounts:
             self.by_remote.failed(remote)
             self.store.audit(Actor(safe_text(key) or "(no name)", remote), "session.refused", "password")
             raise SignInRefused("That name and password do not match an enabled account.")
+        how = "password"
+        if user["mfa_enabled_at"]:
+            if not code:
+                raise CodeNeeded("Enter the six-digit code from your authenticator app, or a recovery code.")
+            how = self._second_factor(user, code, remote)
         self.by_name.clear(key)
-        return self._open(user, remote, "password")
+        return self._open(user, remote, how)
+
+    def _second_factor(self, user: Row, code: str, remote: str) -> str:
+        """Check a code or a recovery code; counted like a wrong password when it is wrong."""
+        user_id, now = int(user["id"]), time.time()
+        if totp.looks_like_recovery(code):
+            if self.store.use_recovery(user_id, totp.recovery_hash(code), now):
+                left = self.store.recovery_left(user_id)
+                self.store.audit(Actor(user["name"], remote), "mfa.recovery_used", user["name"], left=left)
+                return "password and recovery code"
+        else:
+            step = totp.matching_step(str(user["mfa_secret"]), code, now, after=user["mfa_last_step"])
+            if step is not None and self.store.use_mfa_step(user_id, step):
+                return "password and code"
+        self.by_name.failed(str(user["name"]))
+        self.by_remote.failed(remote)
+        self.store.audit(Actor(user["name"], remote), "session.refused", "second factor")
+        raise SignInRefused("That code is not right, or was used already. Codes change every 30 seconds.")
+
+    # -- second factors -------------------------------------------------------------------
+    def mfa_policy(self) -> str:
+        policy = self.store.get_setting("mfa.policy", "off")
+        return policy if policy in MFA_POLICIES else "off"
+
+    def set_mfa_policy(self, policy: str, actor: Actor) -> str:
+        if policy not in MFA_POLICIES:
+            raise AccountError("Ask for a second factor from nobody, from administrators, or from everyone.")
+        self.store.set_setting("mfa.policy", policy)
+        self.store.audit(actor, "mfa.policy", policy)
+        for user in self.store.users():
+            self.sessions.refresh_user(int(user["id"]), self._principal(user))
+        self._changed()
+        return policy
+
+    def mfa_status(self, principal: Principal) -> Row:
+        user = self._local(principal)
+        return {"enabled": bool(user["mfa_enabled_at"]), "enabled_at": user["mfa_enabled_at"],
+                "required": mfa_required(user, self.mfa_policy()), "policy": self.mfa_policy(),
+                "recovery_left": self.store.recovery_left(int(user["id"])) if user["mfa_enabled_at"] else 0}
+
+    def _local(self, principal: Principal) -> Row:
+        if principal.user_id is None or principal.source != "local":
+            raise AccountError("Only an account with a password kept here has a second factor here; an SSO "
+                               "account's is set at the identity provider.")
+        return self._user(principal.user_id)
+
+    def start_mfa(self, principal: Principal, remote: str) -> Row:
+        """A new secret, waiting for its first code; what the authenticator app reads."""
+        user = self._local(principal)
+        if user["mfa_enabled_at"]:
+            raise AccountError("A second factor is already set up: turn it off first to set up another.")
+        secret = totp.new_secret()
+        self.store.set_mfa_pending(int(user["id"]), secret)
+        self.store.audit(Actor(user["name"], remote), "mfa.start", user["name"])
+        uri = totp.link(secret, user["name"])
+        return {"secret": " ".join(secret[i:i + 4] for i in range(0, len(secret), 4)), "uri": uri,
+                "qr": qr.rows(uri)}
+
+    def confirm_mfa(self, principal: Principal, code: str, remote: str) -> Row:
+        """Turn the second factor on with a first good code; returns the recovery codes, shown this once."""
+        user = self._local(principal)
+        actor = Actor(user["name"], remote)
+        wait = self.by_name.wait(user["name"])
+        if wait > 0:
+            raise SlowDown(f"Too many wrong codes: try again in {max(1, round(wait))} seconds.")
+        secret = user["mfa_pending"]
+        if not secret:
+            raise AccountError("Start setting up a second factor first.")
+        step = totp.matching_step(secret, code)
+        if step is None:
+            self.by_name.failed(user["name"])
+            self.store.audit(actor, "mfa.refused", user["name"])
+            raise AccountError("That code is not right: check the phone's clock, and type the code shown now.")
+        codes = totp.recovery_codes()
+        self.store.enable_mfa(int(user["id"]), secret, step, [totp.recovery_hash(c) for c in codes], time.time())
+        self.store.audit(actor, "mfa.enable", user["name"])
+        self.sessions.refresh_user(int(user["id"]), self._principal(self._user(int(user["id"]))))
+        self._changed()
+        return {"recovery": codes}
+
+    def disable_mfa(self, principal: Principal, code: str, remote: str) -> None:
+        """Turn one's own second factor off, with a current code; not while the policy asks for it."""
+        user = self._local(principal)
+        if not user["mfa_enabled_at"]:
+            raise AccountError("No second factor is set up.")
+        if mfa_required(user, self.mfa_policy()):
+            raise AccountError("The console's policy asks this account for a second factor: it stays on.")
+        self._second_factor(user, code, remote)
+        self.store.clear_mfa(int(user["id"]))
+        self.store.audit(Actor(user["name"], remote), "mfa.disable", user["name"])
+        self.sessions.refresh_user(int(user["id"]), self._principal(self._user(int(user["id"]))))
+        self._changed()
+
+    def reset_mfa(self, user_id: int, actor: Actor) -> Row:
+        """An administrator clears someone's second factor (a lost phone); they set it up again at sign-in."""
+        user = self._user(user_id)
+        if user["source"] != "local":
+            raise AccountError("An SSO account's second factor is managed at the identity provider.")
+        self.store.clear_mfa(user_id)
+        self.store.audit(actor, "mfa.reset", user["name"])
+        self.sessions.close_user(user_id)
+        self._changed()
+        return self._json(self._user(user_id))
 
     def sign_in_sso(self, issuer: str, subject: str, name: str, display: str, role: Role, remote: str) -> Session:
         """The identity provider vouched for `subject`: its account, made on first sign-in, with the mapped role."""
@@ -568,14 +707,14 @@ class Accounts:
         if user is None or user["disabled_at"] is not None or not self.sessions.still_kept(session):
             self.sessions.close(session)
             return None
-        principal = principal_for(user)
+        principal = self._principal(user)
         if principal != session.principal:
             session.principal = principal
         return session
 
     def _open(self, user: Row, remote: str, how: str) -> Session:
         self.store.touch_login(int(user["id"]), time.time())
-        session = self.sessions.open(principal_for(user), remote)
+        session = self.sessions.open(self._principal(user), remote)
         self.store.audit(Actor(user["name"], remote), "session.open", how)
         return session
 
@@ -598,7 +737,7 @@ class Accounts:
             raise AccountError("Choose a password other than the one you have.")
         self.store.set_user_password(int(user["id"]), hash_password(new), must_change=False)
         self.store.audit(Actor(user["name"], remote), "user.password", user["name"])
-        self.sessions.refresh_user(int(user["id"]), principal_for(self._user(int(user["id"]))))
+        self.sessions.refresh_user(int(user["id"]), self._principal(self._user(int(user["id"]))))
         self._changed()
 
     # -- managing --------------------------------------------------------------
@@ -629,7 +768,7 @@ class Accounts:
         self.store.set_user_role(user_id, chosen.value)
         self.store.audit(actor, "user.role", user["name"], role=chosen.value, was=user["role"])
         user = self._user(user_id)
-        self.sessions.refresh_user(user_id, principal_for(user))
+        self.sessions.refresh_user(user_id, self._principal(user))
         self._changed()
         return self._json(user)
 

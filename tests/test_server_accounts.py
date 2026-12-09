@@ -187,7 +187,9 @@ def test_signing_out_ends_the_session(engine: Engine, admin: TestClient) -> None
 OPEN_ROUTES = {("GET", "/api/v1/session/options"), ("POST", "/api/v1/session")}
 # Routes about the caller's own session, which any signed-in role may use.
 OWN_SESSION_ROUTES = {("GET", "/api/v1/session"), ("DELETE", "/api/v1/session"),
-                      ("POST", "/api/v1/session/password")}
+                      ("POST", "/api/v1/session/password"), ("GET", "/api/v1/session/mfa"),
+                      ("POST", "/api/v1/session/mfa"), ("POST", "/api/v1/session/mfa/confirm"),
+                      ("POST", "/api/v1/session/mfa/disable")}
 
 
 def route_permissions(route: APIRoute) -> set[str]:

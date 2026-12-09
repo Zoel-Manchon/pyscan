@@ -74,6 +74,7 @@ export default {
     const purgeHint = h("span", { class: "hint" });
     const last = h("div");
     const commands = h("div", { class: "stack" });
+    const chain = h("div", { class: "stack", "aria-live": "polite" });
 
     root.append(h("div", { class: "grid-main-side" },
       h("div", { class: "stack" },
@@ -92,6 +93,9 @@ export default {
           h("div", { class: "plate-head" }, h("h3", { id: "data-never" }, "Never purged")),
           h("p", { class: "muted" }, "Open and acknowledged alarms, runs, reports, baselines, the inventory, accounts, sensors, and files opened from disk."))),
       h("div", { class: "stack" },
+        h("section", { class: "plate", "aria-labelledby": "data-chain" },
+          h("div", { class: "plate-head" }, h("h3", { id: "data-chain" }, "Audit log integrity")),
+          chain),
         h("section", { class: "plate", "aria-labelledby": "data-backup" },
           h("div", { class: "plate-head" }, h("h3", { id: "data-backup" }, "Backups")),
           commands))));
@@ -157,7 +161,48 @@ export default {
       drawCommands(s);
     }
 
+    function drawChain(c) {
+      const check = h("button", { type: "button", class: "small" }, "Check again");
+      check.addEventListener("click", loadChain);
+      const exporting = h("button", { type: "button", class: "small quiet" }, c.export ? "Stop sending the head" : "Send the head to the SIEM");
+      exporting.addEventListener("click", () => setExport(!c.export));
+      const sent = c.last_export ? `Last sent ${ago(c.last_export.at)} (row ${c.last_export.id}, to ${plural(c.last_export.destinations, "destination")}).` : "Not sent yet.";
+      replace(chain,
+        c.ok ? h("p", {}, h("b", {}, "The chain holds. "), `${count(c.checked)} ${c.checked === 1 ? "row" : "rows"} checked${c.anchored ? `, from the anchor left by the purge through row ${c.anchor.id}` : ""}.`)
+          : h("p", { class: "error-text", role: "alert" }, h("b", {}, `The chain breaks at row ${c.broken_at}. `), `${c.reason}. The ${count(c.checked)} rows before it hold. Someone changed the audit log outside pyscan: keep a copy of the database for an investigation.`),
+        c.head ? h("dl", { class: "facts" }, h("dt", {}, "Head"), h("dd", {}, h("code", { class: "hash" }, `row ${c.head_id}, sha256 ${c.head}`))) : null,
+        h("p", { class: "muted" }, "Each entry carries a hash over the one before it, so an entry changed, removed or slipped in shows here. From the command line: pyscan data verify-audit."),
+        c.siem ? h("p", { class: "hint" }, c.export ? `The head goes to every SIEM destination after each purge and once a day. ${sent}` : "Sending the head to the SIEM each day lets someone else hold proof of what the log said.") : null,
+        h("div", { class: "row" }, check, c.siem ? exporting : null));
+    }
+
+    async function loadChain() {
+      try {
+        drawChain(await get("/audit/chain"));
+      } catch (error) {
+        problem(error);
+      }
+    }
+
+    async function setExport(enabled) {
+      if (enabled) {
+        const ok = await confirm({
+          title: "Send the audit chain's head to the SIEM?",
+          body: h("p", {}, "One event to every enabled SIEM destination now, then after each purge and once a day: the newest row's number and hash. No audit entries themselves leave the console. The change is recorded in the audit log."),
+          confirmLabel: "Send the head",
+        });
+        if (!ok) return;
+      }
+      try {
+        drawChain(await put("/audit/chain/export", { enabled }));
+        toast(enabled ? "The chain's head goes to the SIEM." : "The chain's head is no longer sent.");
+      } catch (error) {
+        problem(error);
+      }
+    }
+
     async function load() {
+      loadChain();
       try {
         view.status = await get("/maintenance");
         draw();

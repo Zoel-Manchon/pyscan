@@ -5,7 +5,7 @@
 // one class per permission held (`can-operate`, ...), and anything marked
 // `data-needs="<permission>"` is hidden when that class is missing.
 
-import { del, post } from "./api.js";
+import { del, get, post } from "./api.js";
 import { field, h, replace, toast } from "./dom.js";
 
 export const PERMISSIONS = ["view", "operate", "configure", "transmit", "manage"];
@@ -121,6 +121,7 @@ export function accountChip(me) {
   const local = me.source === "local";
   const menu = h("div", { class: "account-menu", id: "account-menu", role: "menu", hidden: true },
     local ? h("button", { type: "button", role: "menuitem", class: "quiet", onclick: () => { close(); changePassword(me); } }, "Change password") : null,
+    local ? h("button", { type: "button", role: "menuitem", class: "quiet", onclick: () => { close(); twoFactor(me); } }, "Two-factor sign-in") : null,
     h("button", { type: "button", role: "menuitem", class: "quiet", onclick: signOut }, "Sign out"));
   const toggle = h("button", {
     type: "button", class: "account-toggle", "aria-haspopup": "menu", "aria-expanded": "false",
@@ -148,4 +149,154 @@ export function accountChip(me) {
     if (!menu.hidden && !menu.contains(event.target) && !toggle.contains(event.target)) close();
   });
   return h("div", { class: "account" }, toggle, menu);
+}
+
+// -- two-factor sign-in ---------------------------------------------------------------
+// The QR code arrives as rows of 0 and 1, made on the console: the secret never
+// goes to a web service. It is drawn on a canvas, dark on light with a quiet zone.
+function qrCanvas(rows) {
+  const scale = 5;
+  const quiet = 4;
+  const size = (rows.length + quiet * 2) * scale;
+  const canvas = h("canvas", { class: "qr", width: String(size), height: String(size), role: "img",
+    "aria-label": "QR code for your authenticator app; the key is written beside it for typing in" });
+  const pen = canvas.getContext("2d");
+  if (!pen) return canvas;
+  pen.fillStyle = "#ffffff";
+  pen.fillRect(0, 0, size, size);
+  pen.fillStyle = "#000000";
+  rows.forEach((row, y) => {
+    for (let x = 0; x < row.length; x += 1) {
+      if (row[x] === "1") pen.fillRect((x + quiet) * scale, (y + quiet) * scale, scale, scale);
+    }
+  });
+  return canvas;
+}
+
+// Set up, look at or turn off one's own second factor. Forced: the console's
+// policy asks this account for one, and the session can do nothing else until then.
+export async function twoFactor(me, { forced = false } = {}) {
+  const dialog = dialogNode();
+  let state;
+  try {
+    state = await get("/session/mfa");
+  } catch (error) {
+    toast(error.message);
+    return false;
+  }
+  return new Promise((resolve) => {
+    let done = false;
+    const message = h("p", { class: "error-text", role: "alert" });
+    const body = h("div", { class: "confirm-body" });
+    const foot = h("div", { class: "confirm-foot" });
+    const form = h("form", { class: "account-form", novalidate: true }, body, foot);
+    let onSubmit = null;
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (onSubmit) onSubmit();
+    });
+    function finish(answer) {
+      done = true;
+      dialog.close();
+      resolve(answer);
+    }
+    const leave = () => (forced ? h("button", { type: "button", onclick: signOut }, "Sign out")
+      : h("button", { type: "button", onclick: () => finish(false) }, "Close"));
+    const codeInput = (id) => h("input", { id, autocomplete: "one-time-code", inputmode: "numeric", maxlength: "32", spellcheck: "false", required: true });
+
+    function showRecovery(codes) {
+      const list = h("ol", { class: "recovery-codes", tabindex: "0", "aria-label": "Recovery codes" }, codes.map((c) => h("li", {}, h("code", {}, c))));
+      replace(body,
+        h("h2", { id: "account-dialog-title" }, "Two-factor sign-in is on"),
+        h("p", {}, "Keep these recovery codes somewhere safe, away from your phone. Each one signs you in once if the phone is lost. They are not shown again."),
+        list);
+      onSubmit = () => finish(true);
+      replace(foot, h("button", { type: "submit", class: "primary" }, "I have kept them"));
+      list.focus();
+    }
+
+    async function setUp() {
+      let made;
+      try {
+        made = await post("/session/mfa");
+      } catch (error) {
+        replace(body, h("h2", { id: "account-dialog-title" }, "Two-factor sign-in"), h("p", { class: "error-text" }, error.message));
+        replace(foot, leave());
+        return;
+      }
+      const code = codeInput("mfa-code");
+      const save = h("button", { type: "submit", class: "primary" }, "Turn on");
+      replace(body,
+        h("h2", { id: "account-dialog-title" }, forced ? "Set up two-factor sign-in" : "Two-factor sign-in"),
+        forced ? h("p", {}, `This console asks ${me.name} for a second factor at sign-in. Set it up to go on.`) : null,
+        h("p", {}, "Scan the code with an authenticator app (any that reads otpauth links), or type the key in by hand. Then enter the six digits it shows."),
+        h("div", { class: "qr-pair" }, qrCanvas(made.qr),
+          h("div", { class: "stack" }, h("span", { class: "label" }, "Key"), h("code", { class: "secret", tabindex: "0" }, made.secret))),
+        field("Code from the app", code),
+        message);
+      replace(foot, leave(), save);
+      onSubmit = async () => {
+        if (!code.value.trim()) {
+          message.textContent = "Enter the six digits the app shows.";
+          code.focus();
+          return;
+        }
+        save.disabled = true;
+        try {
+          const answer = await post("/session/mfa/confirm", { code: code.value.trim() });
+          toast("Two-factor sign-in is on.");
+          showRecovery(answer.recovery);
+        } catch (error) {
+          message.textContent = error.message;
+          code.value = "";
+          code.focus();
+        } finally {
+          save.disabled = false;
+        }
+      };
+      code.focus();
+    }
+
+    function manage() {
+      const code = codeInput("mfa-off-code");
+      const off = h("button", { type: "submit" }, "Turn off");
+      replace(body,
+        h("h2", { id: "account-dialog-title" }, "Two-factor sign-in"),
+        h("p", {}, `On since ${new Date(state.enabled_at * 1000).toISOString().slice(0, 10)}. ${state.recovery_left} recovery ${state.recovery_left === 1 ? "code" : "codes"} left.`),
+        state.required ? h("p", { class: "muted" }, "The console's policy asks this account for it, so it stays on. An administrator can reset it if your phone is lost.")
+          : field("Code, to turn it off", code),
+        message);
+      replace(foot, leave(), state.required ? null : off);
+      onSubmit = state.required ? null : async () => {
+        off.disabled = true;
+        try {
+          await post("/session/mfa/disable", { code: code.value.trim() });
+          toast("Two-factor sign-in is off.");
+          finish(true);
+        } catch (error) {
+          message.textContent = error.message;
+          code.focus();
+        } finally {
+          off.disabled = false;
+        }
+      };
+    }
+
+    replace(dialog, form);
+    dialog.oncancel = (event) => {
+      if (forced) event.preventDefault();
+    };
+    dialog.onclose = () => {
+      if (done) return;
+      if (forced) {
+        dialog.showModal();
+      } else {
+        done = true;
+        resolve(false);
+      }
+    };
+    dialog.showModal();
+    if (state.enabled) manage();
+    else setUp();
+  });
 }
