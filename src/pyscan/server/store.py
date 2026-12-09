@@ -13,7 +13,8 @@ What the console keeps between launches:
 - the captures on file, and the incident reports written from runs;
 - an audit table: who did what to which targets, and when;
 - settings: the baseline and the SIEM destinations;
-- accounts, for a served console;
+- accounts, for a served console, the sessions signed in to them (as hashes,
+  so a restart signs nobody out), and service tokens for other programs;
 - published advisories and the known-exploited catalog, imported from files,
   with a row per feed imported. They describe products, not this plant, so
   they carry no site.
@@ -315,6 +316,41 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
             from_catalog INTEGER NOT NULL
         )""",
     ),
+    # 6: sessions that outlive a restart, and service tokens. Both kept as hashes only.
+    (
+        """CREATE TABLE sessions (
+            id_hash TEXT PRIMARY KEY,
+            key_hash TEXT NOT NULL UNIQUE,
+            user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+            remote TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            seen_at REAL NOT NULL
+        )""",
+        "CREATE INDEX sessions_user ON sessions (user_id)",
+        """CREATE TABLE api_tokens (
+            id {pk},
+            name TEXT NOT NULL UNIQUE,
+            role TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            hint TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            created_by TEXT NOT NULL,
+            expires_at REAL,
+            last_used REAL,
+            last_remote TEXT,
+            revoked_at REAL,
+            revoked_by TEXT
+        )""",
+    ),
+    # 7: renewing a sensor's certificate. The renewed one works beside the current one until the sensor
+    # connects with it; then it is the only one.
+    (
+        "ALTER TABLE sensors ADD COLUMN cert_expires REAL",
+        "ALTER TABLE sensors ADD COLUMN next_fingerprint TEXT",
+        "ALTER TABLE sensors ADD COLUMN next_expires REAL",
+        "ALTER TABLE sensors ADD COLUMN renewed_at REAL",
+        "CREATE UNIQUE INDEX sensors_next ON sensors (next_fingerprint)",
+    ),
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -481,6 +517,14 @@ class Store:
         row = self._one("SELECT value FROM settings WHERE key = ?", (key,))
         return default if row is None else _loads(row["value"])
 
+    def setting_once(self, key: str, value: Any) -> Any:
+        """The setting's value, storing `value` first if there is none yet; two writers agree on the first."""
+        with self._tx() as db:
+            db.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING",
+                       (key, _dumps(value)))
+            row = db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return _loads(row["value"])
+
     def set_setting(self, key: str, value: Any) -> None:
         with self._tx() as db:
             db.execute(
@@ -552,6 +596,78 @@ class Store:
         with self._tx() as db:
             db.execute("UPDATE users SET last_login = ? WHERE id = ?", (at, user_id))
 
+    # -- sessions, kept as hashes ---------------------------------------------------
+    def save_session(self, id_hash: str, key_hash: str, user_id: int, remote: str, created_at: float,
+                     seen_at: float) -> None:
+        with self._tx() as db:
+            db.execute(
+                "INSERT INTO sessions (id_hash, key_hash, user_id, remote, created_at, seen_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id_hash) DO NOTHING",
+                (id_hash, key_hash, user_id, remote, created_at, seen_at),
+            )
+
+    def session_by(self, *, id_hash: str | None = None, key_hash: str | None = None) -> Row | None:
+        if id_hash is not None:
+            return self._one("SELECT * FROM sessions WHERE id_hash = ?", (id_hash,))
+        return self._one("SELECT * FROM sessions WHERE key_hash = ?", (key_hash,))
+
+    def touch_session(self, id_hash: str, seen_at: float) -> None:
+        with self._tx() as db:
+            db.execute("UPDATE sessions SET seen_at = ? WHERE id_hash = ? AND seen_at < ?",
+                       (seen_at, id_hash, seen_at))
+
+    def delete_session(self, id_hash: str) -> int:
+        with self._tx() as db:
+            return db.execute("DELETE FROM sessions WHERE id_hash = ?", (id_hash,)).rowcount
+
+    def delete_user_sessions(self, user_id: int) -> int:
+        with self._tx() as db:
+            return db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,)).rowcount
+
+    def count_sessions(self, user_id: int, seen_after: float, created_after: float) -> int:
+        row = self._one(
+            "SELECT COUNT(*) AS n FROM sessions WHERE user_id = ? AND seen_at > ? AND created_at > ?",
+            (user_id, seen_after, created_after),
+        )
+        return int(row["n"]) if row else 0
+
+    def purge_sessions(self, seen_before: float, created_before: float) -> int:
+        with self._tx() as db:
+            return db.execute("DELETE FROM sessions WHERE seen_at <= ? OR created_at <= ?",
+                              (seen_before, created_before)).rowcount
+
+    # -- service tokens -----------------------------------------------------------
+    def add_token(self, name: str, role: str, token_hash: str, hint: str, expires_at: float | None,
+                  created_by: str) -> Row:
+        with self._tx() as db:
+            row = db.execute(
+                "INSERT INTO api_tokens (name, role, token_hash, hint, created_at, created_by, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                (name, role, token_hash, hint, time.time(), created_by, expires_at),
+            ).fetchone()
+        return dict(row)
+
+    def tokens(self) -> list[Row]:
+        return self._all("SELECT * FROM api_tokens ORDER BY revoked_at IS NOT NULL, name")
+
+    def token_by_id(self, token_id: int) -> Row | None:
+        return self._one("SELECT * FROM api_tokens WHERE id = ?", (token_id,))
+
+    def token_by_name(self, name: str) -> Row | None:
+        return self._one("SELECT * FROM api_tokens WHERE name = ?", (name,))
+
+    def token_by_hash(self, token_hash: str) -> Row | None:
+        return self._one("SELECT * FROM api_tokens WHERE token_hash = ?", (token_hash,))
+
+    def touch_token(self, token_id: int, at: float, remote: str) -> None:
+        with self._tx() as db:
+            db.execute("UPDATE api_tokens SET last_used = ?, last_remote = ? WHERE id = ?", (at, remote, token_id))
+
+    def revoke_token(self, token_id: int, at: float, by: str) -> None:
+        with self._tx() as db:
+            db.execute("UPDATE api_tokens SET revoked_at = ?, revoked_by = ? WHERE id = ? AND revoked_at IS NULL",
+                       (at, by, token_id))
+
     # -- sensors and their enrollments ----------------------------------------
     def add_enrollment(self, name: str, site: str, token_hash: str, expires_at: float, actor: Actor) -> Row:
         with self._tx() as db:
@@ -585,7 +701,7 @@ class Store:
         return _enrollment(dict(row)) if row is not None else None
 
     def enroll_sensor(self, enrollment_id: int, token_hash: str, fingerprint: str, hostname: str,
-                      now: float) -> Row | None:
+                      now: float, expires: float | None = None) -> Row | None:
         """Use an enrollment once and record the sensor it made, in one transaction.
 
         None when the enrollment is gone, used, cancelled, expired or the hash
@@ -600,9 +716,9 @@ class Store:
             if claimed is None:
                 return None
             row = db.execute(
-                "INSERT INTO sensors (name, site, fingerprint, hostname, enrolled_at, enrolled_by) "
-                "VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
-                (claimed["name"], claimed["site"], fingerprint, hostname, now, claimed["created_by"]),
+                "INSERT INTO sensors (name, site, fingerprint, hostname, enrolled_at, enrolled_by, cert_expires) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
+                (claimed["name"], claimed["site"], fingerprint, hostname, now, claimed["created_by"], expires),
             ).fetchone()
             db.execute("UPDATE enrollments SET sensor_id = ? WHERE id = ?", (row["id"], enrollment_id))
         return _sensor(dict(row))
@@ -615,8 +731,35 @@ class Store:
         return _sensor(row) if row is not None else None
 
     def sensor_by_fingerprint(self, fingerprint: str) -> Row | None:
-        row = self._one("SELECT * FROM sensors WHERE fingerprint = ?", (fingerprint,))
+        """The sensor a certificate belongs to: its current one, or a renewed one it has not used yet."""
+        row = self._one("SELECT * FROM sensors WHERE fingerprint = ? OR next_fingerprint = ?",
+                        (fingerprint, fingerprint))
         return _sensor(row) if row is not None else None
+
+    def sensor_renewed(self, sensor_id: int, fingerprint: str, expires: float, now: float) -> bool:
+        """Record a renewed certificate beside the current one; False when the sensor is revoked or gone."""
+        with self._tx() as db:
+            row = db.execute(
+                "UPDATE sensors SET next_fingerprint = ?, next_expires = ?, renewed_at = ? "
+                "WHERE id = ? AND revoked_at IS NULL RETURNING id",
+                (fingerprint, expires, now, sensor_id),
+            ).fetchone()
+        return row is not None
+
+    def sensor_switched(self, sensor_id: int, fingerprint: str) -> bool:
+        """The sensor connected with its renewed certificate: it is now the only one that works."""
+        with self._tx() as db:
+            row = db.execute(
+                "UPDATE sensors SET fingerprint = next_fingerprint, cert_expires = next_expires, "
+                "next_fingerprint = NULL, next_expires = NULL WHERE id = ? AND next_fingerprint = ? RETURNING id",
+                (sensor_id, fingerprint),
+            ).fetchone()
+        return row is not None
+
+    def sensor_cert_expires(self, sensor_id: int, expires: float) -> None:
+        """When the certificate a sensor presents ends: learnt at a link, for sensors enrolled before it was kept."""
+        with self._tx() as db:
+            db.execute("UPDATE sensors SET cert_expires = ? WHERE id = ?", (expires, sensor_id))
 
     def sensor_name_taken(self, site: str, name: str, now: float) -> bool:
         """Whether a sensor still enrolled, or a token still usable, already has this name at this site."""
@@ -1066,6 +1209,57 @@ class Store:
             if row is not None:
                 db.execute("DELETE FROM captures WHERE id = ?", (capture_id,))
         return dict(row) if row is not None else None
+
+    # -- retention --------------------------------------------------------------
+    def purge_before(self, *, work: float | None = None, audit: float | None = None) -> dict[str, int]:
+        """Delete what is older than the cutoffs, in every site; what is still being worked stays.
+
+        `work`: closed alarms and their notes, timeline entries, the inventory's
+        change log and scan results, by when the console received or finished
+        them (a replayed capture's own timestamps can be years old). Open and
+        acknowledged alarms, runs, reports, baselines and the inventory itself
+        are kept. `audit`: the audit log.
+        """
+        counts = {"alerts": 0, "notes": 0, "timeline": 0, "changes": 0, "scan_results": 0, "audit": 0}
+        with self._tx() as db:
+            if work is not None:
+                counts["notes"] = db.execute(
+                    "DELETE FROM alert_notes WHERE alert_id IN (SELECT id FROM alerts WHERE state = 'closed' "
+                    "AND COALESCE(state_at, received_at) < ?)", (work,)).rowcount
+                counts["alerts"] = db.execute(
+                    "DELETE FROM alerts WHERE state = 'closed' AND COALESCE(state_at, received_at) < ?",
+                    (work,)).rowcount
+                counts["timeline"] = db.execute("DELETE FROM timeline WHERE at < ?", (work,)).rowcount
+                counts["changes"] = db.execute(
+                    "DELETE FROM asset_changes WHERE run_id IN (SELECT id FROM runs WHERE ended_at IS NOT NULL "
+                    "AND ended_at < ?) OR (run_id IS NULL AND ts < ?)", (work, work)).rowcount
+                counts["scan_results"] = db.execute(
+                    "DELETE FROM scan_results WHERE run_id IN (SELECT id FROM runs WHERE ended_at IS NOT NULL "
+                    "AND ended_at < ?)", (work,)).rowcount
+            if audit is not None:
+                counts["audit"] = db.execute("DELETE FROM audit WHERE at < ?", (audit,)).rowcount
+        return counts
+
+    def old_captures(self, before: float) -> list[Row]:
+        """Captures the console made (recorded, uploaded, the lab's) before a time, in every site, but not one
+        whose recording is still running."""
+        return self._all(
+            "SELECT * FROM captures WHERE origin <> 'file' AND created_at < ? AND (run_id IS NULL OR run_id NOT IN "
+            "(SELECT id FROM runs WHERE status = 'running')) ORDER BY id",
+            (before,),
+        )
+
+    def capture_totals(self) -> dict[str, int]:
+        """How many captures are on file in every site, and their bytes."""
+        row = self._one("SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS size FROM captures")
+        return {"count": int(row["count"]), "size": int(row["size"])} if row else {"count": 0, "size": 0}
+
+    def database_size(self) -> int:
+        """Bytes the database's pages take; its write-ahead log is not counted."""
+        with self._lock:
+            pages = self._db.execute("PRAGMA page_count").fetchone()[0]
+            size = self._db.execute("PRAGMA page_size").fetchone()[0]
+        return int(pages) * int(size)
 
     # -- reports ------------------------------------------------------------
     def add_report(self, run_id: int | None, actor: Actor, title: str, body: str) -> Row:

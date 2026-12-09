@@ -60,6 +60,7 @@ from pyscan.server.config import ServerConfig
 from pyscan.server.errors import ConfirmationRequired, EngineError, NotFound
 from pyscan.server.events import EventBus
 from pyscan.server.jobs import Job, JobError, JobManager
+from pyscan.server.maintenance import Maintenance
 from pyscan.server.siem_hub import SiemHub
 from pyscan.server.store import SYSTEM, Actor, AlertState, Row, RunStatus, Store, change_row
 from pyscan.server.views import alert_json, asset_json, change_json, scan_json, suggestion_json, texts
@@ -180,12 +181,15 @@ class Engine:
         self.captures = CaptureLibrary(self.store, config, self.bus)
         self.siem = SiemHub(self.store, self.bus, allow_files=config.local_paths)
         self.advisories = AdvisoryBook(self.store, self.bus)
+        self.maintenance = Maintenance(self.store, self.captures, self.bus,
+                                       folder=str(config.data_dir) if config.local_paths else None)
         self._detectors: dict[int, Detector] = {}
         abandoned = self.store.abandon_running()
         if abandoned:
             self.store.add_timeline("System", f"{abandoned} run(s) were still running when pyscan last stopped", SYSTEM)
         self.sensors: SensorHub | None = self._sensor_hub() if config.sensor_port is not None else None
         self.siem.start()
+        self.maintenance.start()
 
     def _sensor_hub(self) -> SensorHub:
         """The listener for sensors at other sites, started; the console's CA is made on first use."""
@@ -209,6 +213,7 @@ class Engine:
         return hub
 
     def close(self) -> None:
+        self.maintenance.close()
         if self.sensors is not None:
             self.sensors.close()
         self.jobs.shutdown()

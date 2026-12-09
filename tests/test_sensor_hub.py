@@ -9,6 +9,7 @@ certificate, and check it shrugs them off and keeps serving.
 from __future__ import annotations
 
 import asyncio
+import shutil
 import socket
 import ssl
 import struct
@@ -39,6 +40,7 @@ from pyscan.cli.main import app as cli  # noqa: E402
 from pyscan.domain import ot_traffic, sensor_link  # noqa: E402
 from pyscan.domain.packet import LINKTYPE_ETHERNET  # noqa: E402
 from pyscan.domain.sensor_link import CONSOLE_MESSAGES  # noqa: E402
+from pyscan.server import sensors as sensors_module  # noqa: E402
 from pyscan.server.api import Console  # noqa: E402
 from pyscan.server.config import Mode, ServerConfig  # noqa: E402
 from pyscan.server.engine import Engine  # noqa: E402
@@ -239,6 +241,85 @@ def test_revoking_cuts_a_live_sensor_off_and_keeps_it_out(engine: Engine, tmp_pa
     with pytest.raises(EngineError, match="already revoked"):
         hub_of(engine).revoke(sensor_id, True, ACTOR)
     assert "sensor.revoke" in [row["action"] for row in engine.store.audit_log()]
+
+
+def _fingerprint(identity: Identity) -> str:
+    return pki.fingerprint(pki.load_certificate(identity.cert_path.read_bytes()))
+
+
+def test_a_sensor_near_its_certificate_end_renews_and_then_only_the_new_one_works(
+        engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    identity = enrolled(engine, tmp_path / "sensor")
+    old = _fingerprint(identity)
+    shutil.copytree(identity.folder, tmp_path / "copy")  # the old pair, to try it after the switch
+    (listed,) = hub_of(engine).sensors()["sensors"]
+    assert listed["cert_expires"] > time.time() + 800 * pki.DAY and listed["renewal"] is None
+    # Every certificate looks near its end, to both sides.
+    monkeypatch.setattr(sensor_link, "RENEW_DAYS", pki.LEAF_DAYS + 10)
+    monkeypatch.setattr(sensors_module, "RENEW_WINDOW_DAYS", pki.LEAF_DAYS + 40)
+    stop = threading.Event()
+    with Running(identity, quiet(stop)) as sensor:
+        until(lambda: any("Certificate renewed" in line for line in sensor.lines))
+        stop.set()
+    assert sum("Asked the console to renew" in line for line in sensor.lines) == 1  # once per link
+    new = _fingerprint(identity)
+    assert new != old
+    assert pki.issued_by(pki.load_certificate(identity.cert_path.read_bytes()), hub_of(engine).authority.ca)
+    row = engine.store.sensor_by_fingerprint(old)
+    assert row is not None and row["next_fingerprint"] == new  # both work until the sensor switches
+    assert hub_of(engine).sensors()["sensors"][0]["renewal"]["expires"] > time.time()
+    monkeypatch.setattr(sensor_link, "RENEW_DAYS", 60)
+    again = threading.Event()
+    with Running(identities.load(identity.folder), quiet(again)) as sensor:
+        until(lambda: sensor.uplink.connected)
+        until(lambda: (engine.store.sensor_by_fingerprint(new) or {}).get("fingerprint") == new)
+        again.set()
+    assert engine.store.sensor_by_fingerprint(old) is None
+    (listed,) = hub_of(engine).sensors()["sensors"]
+    assert listed["renewal"] is None and listed["fingerprint"] == new
+    actions = [row["action"] for row in engine.store.audit_log()]
+    assert "sensor.renew" in actions and "sensor.switch" in actions
+    stale = threading.Event()
+    with Running(identities.load(tmp_path / "copy"), quiet(stale)) as sensor:
+        until(lambda: any("refused" in line for line in sensor.lines))
+        stale.set()
+
+
+def test_a_console_signs_no_renewal_for_a_certificate_far_from_its_end(
+        engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    identity = enrolled(engine, tmp_path / "sensor")
+    before = identity.cert_path.read_bytes()
+    monkeypatch.setattr(sensor_link, "RENEW_DAYS", pki.LEAF_DAYS + 10)  # the sensor asks; the console says no
+    stop = threading.Event()
+    with Running(identity, quiet(stop)) as sensor:
+        until(lambda: any("Asked the console to renew" in line for line in sensor.lines))
+        listed = until(lambda: next((s for s in hub_of(engine).sensors()["sensors"] if s["rejected"]), None))
+        assert listed["state"] == "connected" and listed["renewal"] is None
+        stop.set()
+    assert identity.cert_path.read_bytes() == before
+    assert not any("Certificate renewed" in line for line in sensor.lines)
+    assert "sensor.renew" not in [row["action"] for row in engine.store.audit_log()]
+
+
+def test_the_console_renews_its_own_certificate_while_it_runs_and_sensors_notice_nothing(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sensors_module, "SERVER_RENEW_SECONDS", 0.05)
+    engine = make_engine(tmp_path / "console")
+    try:
+        identity = enrolled(engine, tmp_path / "sensor")
+        first = hub_of(engine).authority.fingerprint
+        monkeypatch.setattr(pki, "RENEW_DAYS", pki.LEAF_DAYS + 10)  # due at the next look
+        until(lambda: "sensor.console_renew" in [row["action"] for row in engine.store.audit_log()])
+        monkeypatch.setattr(pki, "RENEW_DAYS", 60)
+        renewed = hub_of(engine).authority.fingerprint
+        assert renewed != first and hub_of(engine).sensors()["fingerprint"] == renewed
+        stop = threading.Event()
+        with Running(identity, quiet(stop)) as sensor:  # it trusts the CA, not one certificate
+            until(lambda: sensor.uplink.connected)
+            stop.set()
+        enrolled(engine, tmp_path / "second", name="sensor-b")  # a new token pins the new certificate
+    finally:
+        engine.close()
 
 
 def test_a_reconnect_within_one_sensor_run_continues_its_run(engine: Engine, tmp_path: Path) -> None:
@@ -472,6 +553,7 @@ def test_the_sensor_commands_enroll_report_and_tell(engine: Engine, tmp_path: Pa
     assert "everything was reported" in ran.output
     told = runner.invoke(cli, ["sensor", "status", "--dir", str(folder)])
     assert told.exit_code == 0 and "plant-a" in told.output and "0 items" in told.output
+    assert "Certificate until" in told.output and "renewed on its own" in told.output
     assert engine.store.alerts(site="plant-a")
 
 

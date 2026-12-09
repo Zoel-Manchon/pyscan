@@ -36,7 +36,7 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 | **The one idea** | The engine never changes. A new scan technique is a new file and one `@register` line. A new output format is one interface. A whole second product — the IDS — is a new rule module over decoders that already existed. |
 | **Where the line is** | Probing (I/O) is kept apart from identifying (pure logic). The domain knows nothing about sockets, files, the terminal or Typer, so every rule and every codec is testable in memory. |
 | **Built with** | Python 3.11+ · asyncio · Typer · rich · Textual. The console adds FastAPI, uvicorn and pywebview, and ships as `pyscan.exe`. scapy is optional: the raw SYN scan, and live capture on Windows and macOS. So is a Rust capture core (`pyscan-capture`): libpcap on its own thread, with a kernel filter, on every OS. |
-| **Quality** | **908 tests** and 36 Rust tests, **94% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
+| **Quality** | **962 tests** and 36 Rust tests, **94% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
 | **OT posture** | Read-only, and meant for simulators. On live ICS gear the scan can *be* the incident. |
 | **Try it** | `pip install -e ".[desktop]"` then `pyscan desktop`, and follow the Lab screen. Or, in a terminal: `pyscan lab capture.pcap`, then `pyscan baseline learn capture-normal.pcap` and `pyscan monitor capture.pcap --baseline baseline.json` |
 
@@ -152,7 +152,7 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 
 ```bash
 pip install -e ".[dev,tui]"     # or: make dev
-pytest -q                        # 908 tests (8 need the Rust core), 94% covered
+pytest -q                        # 962 tests (8 need the Rust core), 94% covered
 ```
 
 ### The offline demo — no network, no privileges, sixty seconds
@@ -372,10 +372,11 @@ pyscan desktop --browser        # the same console in your default browser
 | Reports | Markdown incident reports written from a monitor run, which you can copy, save or download |
 | Lab | Two practice captures of one plant, in seven steps: learn the baseline from the normal shift, replay the attack against it, acknowledge or accept, check the controllers against a practice feed of advisories, write the report, test the SIEM |
 | Vulnerabilities | Which published advisories name a device of the inventory, from NVD and CISA feeds imported as files. Known exploited first, each match saying whether the firmware is affected or needs checking. The Inventory faceplate shows the worst one. See [Known vulnerabilities](#known-vulnerabilities) |
-| Users | On a served console, for administrators: who may sign in and with which role. Add an account, change a role, reset a password, sign someone out, disable an account |
+| Users | On a served console, for administrators: who may sign in and with which role. Add an account, change a role, reset a password, sign someone out, disable an account. Make and revoke the service tokens other programs read the API with |
+| Data | For administrators: how big the database and the captures are, how long each kind of data is kept, the last purge and "Purge now", and the commands that back the console up and restore it |
 
 `Alt+1` to `Alt+9`, and `Alt+0` for Reports, move between the first ten; the
-Lab, Vulnerabilities and Users are one click on the bar. When the window is too
+Lab, Vulnerabilities, Users and Data are one click on the bar. When the window is too
 narrow for every display, the bar scrolls sideways and keeps the current one in
 view. On a served console, the bar and each
 display show only what the signed-in role may do: a viewer sees no Scan, no
@@ -426,6 +427,7 @@ pyscan users set-role ana.garcia analyst
 pyscan users reset-password ana.garcia          # a new one-time password; her sessions end
 pyscan users disable ana.garcia                 # signed out now; nothing she did is removed
 pyscan users enable ana.garcia
+pyscan users sign-out ana.garcia                # ends her open sessions; the account stays as it is
 ```
 
 A one-time password works once: at the first sign-in the person chooses their
@@ -446,6 +448,26 @@ Every route of the API names the permission it needs, and a test fails if one
 does not. The page hides what a role cannot do, but the engine is what
 refuses it, with `403` and the permission it needs. The desktop window has no
 accounts: it is the person at its keyboard, with every permission.
+
+#### Service tokens
+
+Another program (a SIEM, a SOAR, a CMDB) reads the API with a service token
+of its own rather than someone's account. An administrator makes one on the
+Users display or on the console's machine:
+
+```bash
+pyscan users token add siem --role viewer --days 365   # prints the token once: pyscan_...
+pyscan users token list                                # role, when it ends, last used and from where
+pyscan users token revoke siem                         # refused from now on, its event stream included
+```
+
+The program sends it as `Authorization: Bearer pyscan_...` on `/api/v1/...`,
+and may open the event WebSocket with it. A token holds the role it was made
+with, and only a viewer, operator or analyst: never one that scans, sweeps or
+manages accounts. It lasts 1 to 730 days, or until it is revoked, and works
+for the API only, never for the page. Making and revoking one is in the audit
+log, and so is anything it changes, under the token's name; the Users display
+shows when each was last used and from where.
 
 #### Single sign-on
 
@@ -523,11 +545,16 @@ built on the assumption that someone will try them (`server/accounts.py`,
   the same work, so the answer never says which names exist.
 - **Signing in needs the console's own `Origin`**, so another site cannot sign
   a browser in to an account of its choosing.
-- **Sessions end.** One is idle for at most 8 hours (a shift) and lasts at most
-  12. They live in memory, so a restart signs everyone out. Signing out,
+- **Sessions end, and survive a restart.** One is idle for at most 8 hours (a
+  shift) and lasts at most 12. The database keeps only the SHA-256 of each
+  session's cookie and key, never the secrets, so a restarted console signs
+  nobody out and a copy of the database signs nobody in. Signing out,
   disabling an account, resetting its password or changing its role reaches
-  its open pages and its live updates at once. Every sign-in, refusal and
-  sign-out is in the audit log.
+  its open pages and its live updates at once, from the command line too.
+  Every sign-in, refusal and sign-out is in the audit log.
+- **Service tokens are kept as hashes too**, shown once, and named in the
+  audit log for whatever they change. A revoked or expired one is refused at
+  its next request, and an open event stream ends within one heartbeat.
 - **Single sign-on is the authorization code flow with PKCE.** The state lives
   in its own `HttpOnly` cookie for ten minutes, and the ID token must carry the
   nonce sent with it. The token's signature is checked against the provider's
@@ -621,6 +648,16 @@ built on the assumption that someone else can reach the port
 - **A sensor's key never leaves it.** Enrolling makes the key on the sensor
   and sends the console a signing request. The certificate it gets back lasts
   825 days.
+- **Certificates are renewed before they end.** From 60 days before its
+  certificate ends, a reporting sensor makes a new key and asks for a new
+  certificate over the link its current one already authenticates; the console
+  answers only within 90 days of the end, once per link, and audits it. Both
+  certificates work until the sensor connects with the new one, and from then
+  on only the new one does, so a renewal lost on the way costs nothing. The
+  sensor swaps its key and certificate only once the pair checks out against
+  the CA it already trusts, and finishes a swap that was cut short when it next
+  starts. The console renews its own certificate at start and once a day; sensors
+  trust its CA (ten years), not one certificate, so they notice nothing.
 - **Enrollment is a one-time token, issued on purpose.** Issuing one needs an
   administrator and a confirmation in the console (`428` until then), and the
   audit log records it. The token works once, within an hour. The
@@ -649,8 +686,11 @@ built on the assumption that someone else can reach the port
 - **A sensor only listens.** It never transmits on the network it watches.
   The only connection it makes is its own, out to the console.
 
-Not done yet: certificate renewal (a sensor is enrolled again before its
-825 days are up).
+The Sensors display shows when the console's certificate ends, and a note on
+any sensor whose certificate is in its last 60 days or has been renewed and not
+yet taken up. `pyscan sensor status` prints the date on the sensor. The CA
+itself is not renewed: a console older than ten years enrolls its sensors
+again.
 
 ### Known vulnerabilities
 
@@ -718,6 +758,74 @@ counted. Summaries and reference lists are capped, and only `https://` and
 The Lab's step **Check the controllers against advisories** imports a practice
 feed instead. Its made-up advisories have CVE ids from the year 0000, name the
 lab's own controllers, and say they are not real vulnerabilities.
+
+### Keeping the data: backups, restores and retention
+
+Everything a console knows is in its data folder (`pyscan server --data-dir`,
+by default your user data folder): the database `pyscan.db`, the sensors'
+certificate authority in `sensors/`, and `captures/`. One console runs on a
+folder at a time: `pyscan server` and `pyscan desktop` hold an operating-system
+lock on `console.lock`, and a second one on the same folder is refused.
+
+```bash
+pyscan data backup --to /backups/pyscan --keep 14     # a dated zip; keeps the newest 14
+pyscan data backup --to /backups/pyscan --with-captures
+pyscan data verify /backups/pyscan/pyscan-backup-20261208-020000.zip
+pyscan data restore /backups/pyscan/pyscan-backup-20261208-020000.zip   # the console stopped
+```
+
+- **A backup is safe while the console runs.** The database is copied with
+  SQLite's online backup, so it is consistent however busy the console is.
+  The zip holds it, the sensors' CA and the console's certificate (so enrolled
+  sensors still trust a restored console), the captures when asked, and a
+  manifest with each file's size and SHA-256. It is written readable by its
+  owner only: it holds password hashes and the CA's private key, so keep it
+  like a key, on another disk or machine.
+- **Verify reads every byte.** It checks the manifest, every file's size and
+  hash, and refuses names that would leave the data folder.
+- **Restore checks everything before it touches anything**: the manifest, the
+  hashes, the names, the schema (a backup from a newer pyscan is refused) and
+  SQLite's own integrity check. Only then is the current data moved aside, to
+  `before-restore-<time>/` in the data folder, never deleted. It refuses while
+  a console holds the folder. Backups and restores are in the audit log.
+
+Schedule the backup once a day. With cron, `0 2 * * * pyscan data backup --to
+/backups/pyscan --keep 14`; with a systemd timer:
+
+```ini
+# /etc/systemd/system/pyscan-backup.service
+[Service]
+Type=oneshot
+User=pyscan
+ExecStart=/opt/pyscan/bin/pyscan data backup --data-dir /var/lib/pyscan --to /backups/pyscan --keep 14
+
+# /etc/systemd/system/pyscan-backup.timer
+[Timer]
+OnCalendar=*-*-* 02:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+On Windows, with the Task Scheduler:
+
+```powershell
+schtasks /Create /TN "pyscan backup" /SC DAILY /ST 02:00 /RU SYSTEM `
+    /TR "C:\pyscan\pyscan.exe data backup --data-dir C:\ProgramData\pyscan --to D:\Backups\pyscan --keep 14"
+```
+
+**Retention.** Left alone, a console keeps everything. On the Data display an
+administrator sets how long three kinds of data are kept, each optional:
+finished work (closed alarms and their notes, timeline entries, the
+inventory's change log, scan results; from 7 days), the audit log (from 30
+days, for compliance regimes that ask for a year or more), and captures the
+console made itself (from 1 day; a file opened from disk is never deleted).
+Open and acknowledged alarms, runs, reports, baselines, the inventory,
+accounts and sensors are never purged. The purge runs five minutes after
+start, every six hours, and on "Purge now", which asks first; keeping less
+asks first too. Each change of policy and each purge that removed anything is
+in the audit log, the purge's own entry written after it so it survives.
 
 ### Live capture and Npcap
 
@@ -1145,11 +1253,13 @@ src/pyscan/
 │   └── output/                    theme (the shared look) · table · json · csv · network_*
 │                                  packet_table · alert_console · baseline_table
 │                                  incident_report · siem · sniff_tui · monitor_tui
-├── cli/                        main (Typer) · sensor (enroll, run, status) · users · cve · banner
+├── cli/                        main (Typer) · sensor (enroll, run, status) · users (and tokens) · cve
+│                               data (backup, verify, restore) · banner
 └── server/                     the console: a second front end over the same core
     ├── config.py                  one instance: mode, data folder, the names it answers to
     ├── security.py                ★ Host, Origin and session, checked on every request
-    ├── accounts.py                ★ accounts, roles and permissions, passwords, sessions, throttling
+    ├── accounts.py                ★ accounts, roles and permissions, passwords, sessions kept as
+    │                              hashes, service tokens, throttling
     ├── oidc.py                    ★ single sign-on: discovery, PKCE, the ID token's signature and claims
     ├── api.py                     the routes under /api/v1, and the event WebSocket
     ├── engine.py                  the use cases: runs, alarms, learning, consent plans, the audit
@@ -1160,8 +1270,12 @@ src/pyscan/
     │                              site's own carries its site
     ├── captures.py                the captures on file, paged without loading them
     ├── siem_hub.py                SIEM destinations, open for the console's lifetime
-    ├── sensors.py                 ★ the sensor listener: enrollment, sessions, revocation, sites
+    ├── sensors.py                 ★ the sensor listener: enrollment, renewal, sessions, revocation,
+    │                              sites
     ├── advisories.py              feeds imported and audited; which devices each advisory names
+    ├── backup.py                  ★ a backup made while the console runs; a restore checked first
+    ├── maintenance.py             how long each kind of data is kept, and the purge
+    ├── datalock.py                one console per data folder, held with an OS lock
     ├── views.py                   how rows leave the console: device text made inert
     ├── system.py                  what this computer can capture with, Npcap included
     ├── runner.py · desktop.py     uvicorn on a bound socket; the pywebview window
@@ -1368,7 +1482,7 @@ Every push and pull request runs the full set:
 | --- | --- | --- |
 | Lint | ruff (`E,F,I,UP,B,SIM,C4`) | style, bug patterns, modern idiom |
 | Types | **mypy `--strict`** | the whole `src/` tree, no escapes |
-| Tests | pytest · cargo test | **908 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13; 36 Rust tests for the capture core |
+| Tests | pytest · cargo test | **962 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13; 36 Rust tests for the capture core |
 | Coverage | pytest-cov | **94%**, gated — the build fails below 85% |
 | Static analysis | bandit | insecure API use |
 | Semantic analysis | CodeQL | injection and taint flow, weekly as well as per-push |

@@ -18,11 +18,13 @@ from pyscan.server.accounts import (
     Principal,
     Role,
     Sessions,
+    SessionVault,
     SignInRefused,
     SlowDown,
     Throttle,
     canonical_name,
     check_password,
+    digest,
     hash_password,
     one_time_password,
     parse_role,
@@ -437,3 +439,165 @@ def test_principal_for_reads_the_row() -> None:
     principal = principal_for(row)
     assert principal.permissions == ROLE_PERMISSIONS[Role.ANALYST] and principal.user_id == 3
     assert principal_for({**row, "must_change": 1}).permissions == frozenset()
+
+
+# -- sessions that outlive a restart -------------------------------------------------------
+def restarted(store: Store, clock: Clock | None = None) -> Accounts:
+    """The accounts as a console started again on the same database sees them: nothing in memory."""
+    again = Accounts(store)
+    if clock is not None:
+        again.sessions = Sessions(clock=clock, vault=SessionVault(store, again.principal_of))
+    return again
+
+
+def test_a_session_outlives_a_restart_found_by_its_cookie_or_its_key(accounts: Accounts, store: Store) -> None:
+    add(accounts, "ana", "analyst")
+    session = accounts.sign_in("ana", GOOD, "10.0.0.2")
+    assert session.kept and accounts.sessions.count(int(session.principal.user_id or 0)) == 1
+
+    by_cookie = restarted(store).sessions.by_cookie(session.id)
+    assert by_cookie is not None and by_cookie.key == session.key  # the page is given the same key again
+    assert by_cookie.principal.can(Permission.CONFIGURE) and by_cookie.remote == "10.0.0.2"
+
+    again = restarted(store)
+    by_key = again.sessions.by_key(session.key)
+    assert by_key is not None and by_key.id == "" and by_key.principal.name == "ana"
+    assert again.sessions.by_cookie(session.id) is by_key and by_key.id == session.id  # one session, both ways
+
+
+def test_the_database_keeps_only_hashes_of_a_session(accounts: Accounts, store: Store) -> None:
+    add(accounts, "ana")
+    session = accounts.sign_in("ana", GOOD, "10.0.0.2")
+    (row,) = store._all("SELECT * FROM sessions")
+    assert row["id_hash"] == digest(session.id) and row["key_hash"] == digest(session.key)
+    held = " ".join(str(value) for value in row.values())
+    assert session.id not in held and session.key not in held
+    # Knowing the hashes is no way in.
+    assert restarted(store).sessions.by_cookie(row["id_hash"]) is None
+    assert restarted(store).sessions.by_key(row["key_hash"]) is None
+
+
+def test_a_session_secret_is_made_once_per_database(store: Store) -> None:
+    first = SessionVault(store, lambda _user_id: None)
+    second = SessionVault(store, lambda _user_id: None)
+    assert first.key_for("cookie") == second.key_for("cookie") != first.key_for("other")
+    assert SessionVault(Store(":memory:"), lambda _user_id: None).key_for("cookie") != first.key_for("cookie")
+
+
+def test_signing_out_ends_the_session_for_every_process(accounts: Accounts, store: Store) -> None:
+    add(accounts, "ana")
+    session = accounts.sign_in("ana", GOOD, "10.0.0.2")
+    accounts.sign_out(session)
+    assert store._all("SELECT * FROM sessions") == []
+    assert restarted(store).sessions.by_cookie(session.id) is None
+
+
+def test_a_session_signed_out_from_the_command_line_ends_in_the_console(accounts: Accounts, store: Store) -> None:
+    user = add(accounts, "ana")
+    session = accounts.sign_in("ana", GOOD, "10.0.0.2")
+    assert accounts.current(session) is session
+    # `pyscan users signout ana`: another process, another Accounts over the same database.
+    assert Accounts(store).sign_out_everywhere(int(user["id"]), ADMIN) == 1
+    session.checked = 0.0  # as after RECHECK_SECONDS
+    assert accounts.current(session) is None
+    assert accounts.sessions.by_key(session.key) is None
+
+
+def test_a_disabled_account_is_not_restored(accounts: Accounts, store: Store) -> None:
+    user = add(accounts, "ana")
+    add(accounts, "boss", "admin")
+    session = accounts.sign_in("ana", GOOD, "10.0.0.2")
+    store.set_user_disabled(int(user["id"]), 1.0, "someone")  # behind the console's back
+    assert restarted(store).sessions.by_cookie(session.id) is None
+    assert store._all("SELECT * FROM sessions") == []
+
+
+def test_kept_sessions_expire_and_are_purged(accounts: Accounts, store: Store) -> None:
+    add(accounts, "ana")
+    clock = Clock(10_000.0)
+    first = restarted(store, clock)
+    session = first.sign_in("ana", GOOD, "10.0.0.2")
+    session = first.sessions.open(session.principal, "10.0.0.2")  # opened at the clock's time
+    clock.now += accounts_module.IDLE_SECONDS + 1
+    assert restarted(store, clock).sessions.by_key(session.key) is None  # idle too long
+    assert store.session_by(id_hash=session.id_hash) is None
+    clock.now += 10
+    restarted(store, clock)  # starting purges what has expired
+    assert store._all("SELECT * FROM sessions") == []
+
+
+def test_activity_is_written_down_at_most_once_a_minute(accounts: Accounts, store: Store) -> None:
+    add(accounts, "ana")
+    clock = Clock(10_000.0)
+    live = restarted(store, clock)
+    session = live.sessions.open(live.principal_of(1) or LOCAL_OPERATOR, "10.0.0.2")
+    clock.now += 30
+    live.sessions.by_key(session.key)
+    assert store.session_by(id_hash=session.id_hash)["seen_at"] == 10_000.0  # type: ignore[index]
+    clock.now += 31
+    live.sessions.by_key(session.key)
+    assert store.session_by(id_hash=session.id_hash)["seen_at"] == 10_061.0  # type: ignore[index]
+
+
+def test_the_window_and_the_launch_link_are_never_kept(accounts: Accounts, store: Store) -> None:
+    accounts.sessions.open(LOCAL_OPERATOR, "local", lasting=True)
+    accounts.sessions.open(LAUNCH_ADMIN, "local")
+    assert store._all("SELECT * FROM sessions") == []
+
+
+# -- service tokens ------------------------------------------------------------------------------
+def test_a_token_is_shown_once_and_kept_as_a_hash(accounts: Accounts, store: Store, bus: Recorder) -> None:
+    made = accounts.add_token("SIEM-reader", "viewer", 90, ADMIN)
+    secret = made["secret"]
+    assert secret.startswith("pyscan_") and len(secret) > 40
+    token = made["token"]
+    assert token["name"] == "siem-reader" and token["state"] == "active" and token["hint"] == secret[:11]
+    (row,) = store._all("SELECT * FROM api_tokens")
+    assert row["token_hash"] == digest(secret) and secret not in " ".join(str(v) for v in row.values())
+    assert "secret" not in accounts.tokens()[0]
+    assert store.audit_log()[0]["action"] == "token.add" and "users" in bus.kinds
+
+
+def test_a_token_is_a_principal_with_its_role(accounts: Accounts, store: Store) -> None:
+    secret = accounts.add_token("cmdb", "analyst", None, ADMIN)["secret"]
+    principal = accounts.token_principal(secret, "10.0.0.9")
+    assert principal is not None and principal.name == "cmdb (token)" and principal.source == "token"
+    assert principal.can(Permission.CONFIGURE) and not principal.can(Permission.TRANSMIT)
+    assert principal.user_id is None
+    (row,) = store.tokens()
+    assert row["last_used"] is not None and row["last_remote"] == "10.0.0.9"
+    for wrong in ("", "pyscan_", secret + "x", secret[:-1], "Bearer " + secret, "pyscan_" + "a" * 200):
+        assert accounts.token_principal(wrong, "x") is None
+
+
+def test_a_token_never_scans_or_manages(accounts: Accounts) -> None:
+    for role in ("engineer", "admin"):
+        with pytest.raises(AccountError, match="never one that scans or manages"):
+            accounts.add_token(f"t-{role}", role, 30, ADMIN)
+    with pytest.raises(AccountError, match="viewer, operator"):
+        accounts.add_token("t", "root", 30, ADMIN)
+
+
+def test_a_token_lasts_its_days_or_until_revoked(accounts: Accounts, store: Store,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    for days in (0, 731):
+        with pytest.raises(AccountError, match="1 to 730 days"):
+            accounts.add_token("t", "viewer", days, ADMIN)
+    made = accounts.add_token("t", "viewer", 1, ADMIN)
+    with pytest.raises(AccountError, match="already a token named t"):
+        accounts.add_token("T", "viewer", 1, ADMIN)
+    now = accounts_module.time.time()
+    monkeypatch.setattr(accounts_module.time, "time", lambda: now + 86_401)
+    assert accounts.token_principal(made["secret"], "x") is None
+    assert accounts.tokens()[0]["state"] == "expired"
+    monkeypatch.undo()
+
+    kept = accounts.add_token("kept", "operator", None, ADMIN)
+    assert accounts.token_principal(kept["secret"], "x") is not None
+    revoked = accounts.revoke_token(kept["token"]["id"], ADMIN)
+    assert revoked["state"] == "revoked" and revoked["revoked_by"] == "root"
+    assert accounts.token_principal(kept["secret"], "x") is None
+    assert accounts.revoke_token(kept["token"]["id"], ADMIN)["state"] == "revoked"  # twice is the same
+    assert [entry["action"] for entry in store.audit_log()].count("token.revoke") == 1
+    with pytest.raises(NotFound):
+        accounts.revoke_token(999, ADMIN)

@@ -30,7 +30,17 @@ from starlette.concurrency import run_in_threadpool
 from pyscan import __version__
 from pyscan.adapters.output.sanitize import safe_text
 from pyscan.adapters.output.siem import Format
-from pyscan.server.accounts import MAX_NAME, MAX_PASSWORD, ROLE_PERMISSIONS, ROLE_WORDS, Accounts, Role, Session
+from pyscan.server.accounts import (
+    MAX_NAME,
+    MAX_PASSWORD,
+    MAX_TOKEN_DAYS,
+    ROLE_PERMISSIONS,
+    ROLE_WORDS,
+    TOKEN_ROLES,
+    Accounts,
+    Role,
+    Session,
+)
 from pyscan.server.captures import PROTOCOL_CHOICES, PacketFilter
 from pyscan.server.engine import Engine
 from pyscan.server.errors import ConfirmationRequired, ConsoleError, EngineError, NotFound
@@ -196,6 +206,18 @@ class UserIn(BaseModel):
 class UserPatch(BaseModel):
     role: str | None = Field(None, min_length=1, max_length=20)
     disabled: bool | None = None
+
+
+class RetentionIn(BaseModel):
+    work_days: int | None = Field(None, ge=1, le=3650)
+    audit_days: int | None = Field(None, ge=1, le=3650)
+    capture_days: int | None = Field(None, ge=1, le=3650)
+
+
+class TokenIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=MAX_NAME)
+    role: str = Field(..., min_length=1, max_length=20)
+    days: int | None = Field(None, ge=1, le=MAX_TOKEN_DAYS)
 
 
 # ---------------------------------------------------------------------------
@@ -434,6 +456,7 @@ def build_app(engine: Engine, auth: Authenticator) -> FastAPI:
             "sso": sso_label(),
             "roles": [{"role": role.value, "permissions": sorted(p.value for p in ROLE_PERMISSIONS[role]),
                        "words": ROLE_WORDS[role]} for role in Role],
+            "token_roles": [role.value for role in TOKEN_ROLES],
         }
 
     @app.post("/api/v1/session", status_code=201)
@@ -494,6 +517,36 @@ def build_app(engine: Engine, auth: Authenticator) -> FastAPI:
     async def end_sessions(user_id: int, actor: Manager) -> dict[str, Any]:
         accounts = need_accounts()
         return {"closed": accounts.sign_out_everywhere(user_id, actor)}
+
+    # -- what the console keeps ---------------------------------------------
+    @app.get("/api/v1/maintenance")
+    async def maintenance(_actor: Manager) -> dict[str, Any]:
+        return await run_in_threadpool(engine.maintenance.status)
+
+    @app.put("/api/v1/retention")
+    async def set_retention(body: RetentionIn, actor: Manager) -> dict[str, Any]:
+        # Only what the request names changes; null means "keep it for good".
+        return await run_in_threadpool(engine.maintenance.set_policy, body.model_dump(exclude_unset=True), actor)
+
+    @app.post("/api/v1/retention/purge")
+    async def purge_now(actor: Manager) -> dict[str, Any]:
+        return await run_in_threadpool(engine.maintenance.purge, actor)
+
+    # -- service tokens -------------------------------------------------------
+    @app.get("/api/v1/tokens")
+    async def list_tokens(_actor: Manager) -> list[Any]:
+        accounts = need_accounts()
+        return accounts.tokens()
+
+    @app.post("/api/v1/tokens", status_code=201)
+    async def add_token(body: TokenIn, actor: Manager) -> dict[str, Any]:
+        accounts = need_accounts()
+        return await run_in_threadpool(accounts.add_token, body.name, body.role, body.days, actor)
+
+    @app.delete("/api/v1/tokens/{token_id}")
+    async def revoke_token(token_id: int, actor: Manager) -> dict[str, Any]:
+        accounts = need_accounts()
+        return accounts.revoke_token(token_id, actor)
 
     # -- status -------------------------------------------------------------
     @app.get("/api/v1/status")
@@ -825,11 +878,15 @@ def build_app(engine: Engine, auth: Authenticator) -> FastAPI:
         await socket.accept(subprotocol=SUBPROTOCOL)
         subscription = engine.bus.subscribe()
         session: Session | None = socket.scope.get("state", {}).get("session")
+        token: str | None = socket.scope.get("state", {}).get("token")
+        remote = remote_of(socket.scope)
         try:
             await socket.send_json({"kind": "hello", "at": time.time(), "version": __version__})
             while True:
                 batch, lagged = await subscription.next(timeout=HEARTBEAT_SECONDS)
-                if session is not None and not auth.alive(session):
+                ended = (session is not None and not auth.alive(session)) or (
+                    token is not None and await run_in_threadpool(auth.by_key, token, remote) is None)
+                if ended:
                     # Signed out, disabled, or its role no longer lets it watch: the stream ends with it.
                     await socket.close(code=1008, reason="The session ended: sign in again.")
                     return

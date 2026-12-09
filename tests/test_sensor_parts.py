@@ -11,6 +11,7 @@ import asyncio
 import os
 import ssl
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID  # noqa: E402
 
 from pyscan.adapters.sensor import identity as identities  # noqa: E402
 from pyscan.adapters.sensor import pki  # noqa: E402
+from pyscan.adapters.sensor.identity import Identity  # noqa: E402
 from pyscan.adapters.sensor.spool import Spool, SpoolError  # noqa: E402
 from pyscan.application.sensor_service import SensorService, rules_baseline  # noqa: E402
 from pyscan.domain import ot_traffic, sensor_link  # noqa: E402
@@ -65,6 +67,53 @@ def test_a_server_certificate_from_another_ca_is_refused_at_start(tmp_path: Path
     (tmp_path / "a" / "console.pem").write_bytes((tmp_path / "b" / "console.pem").read_bytes())
     with pytest.raises(pki.PkiError, match="was not issued"):
         pki.Authority(tmp_path / "a", ["a"])
+
+
+def _short_lived_server(authority: pki.Authority, days: int) -> None:
+    """Put a console certificate with only `days` left in place, as if it had served for years."""
+    key = pki.new_key()
+    server = pki._leaf(authority._ca_key, authority.ca, key.public_key(), "pyscan console",
+                       ExtendedKeyUsageOID.SERVER_AUTH, authority.names, days=days)
+    pki.write_private(authority.key_path, pki.key_pem(key))
+    authority.cert_path.write_text(pki.certificate_pem(server), encoding="ascii")
+
+
+def test_the_console_renews_its_own_certificate_near_its_end(tmp_path: Path) -> None:
+    authority = pki.Authority(tmp_path / "ca", ["127.0.0.1"])
+    assert not authority.renew_server()  # years left: nothing to do
+    assert pki.due(authority.certificate, days=pki.LEAF_DAYS + 1)
+    _short_lived_server(authority, 10)
+    restarted = pki.Authority(tmp_path / "ca", ["127.0.0.1"])  # a start renews what is due
+    assert restarted.expires - time.time() > (pki.LEAF_DAYS - 1) * pki.DAY
+    assert pki.issued_by(restarted.certificate, restarted.ca)
+    assert restarted.fingerprint != pki.fingerprint(pki.load_certificate(pki.certificate_pem(authority.certificate)))
+    # While it runs, a listening context takes the renewed pair for the next handshakes.
+    context = restarted.server_context()
+    _short_lived_server(restarted, 5)
+    restarted.certificate = pki.load_certificate(restarted.cert_path.read_bytes())
+    assert restarted.renew_server()
+    restarted.reload(context)
+    cert, key = _issue_client(restarted, tmp_path / "sensor")
+    client = pki.client_context(cert, key, restarted.ca_path)
+    assert asyncio.run(_handshake(context, client)) is not None
+
+
+def test_a_console_stopped_between_writing_its_new_key_and_certificate_starts_whole(tmp_path: Path) -> None:
+    authority = pki.Authority(tmp_path / "ca", ["127.0.0.1"])
+    pki.write_private(authority.key_path, pki.key_pem(pki.new_key()))  # the key was replaced, the certificate not
+    again = pki.Authority(tmp_path / "ca", ["127.0.0.1"])
+    assert pki.same_key(again.certificate, pki.load_key(again.key_path.read_bytes()))
+    assert again.fingerprint != authority.fingerprint
+
+
+def test_no_certificate_outlives_the_ca(tmp_path: Path) -> None:
+    authority = pki.Authority(tmp_path / "ca", ["127.0.0.1"])
+    leaf = pki._leaf(authority._ca_key, authority.ca, pki.new_key().public_key(), "x",
+                     ExtendedKeyUsageOID.CLIENT_AUTH, days=pki.CA_DAYS * 2)
+    assert leaf.not_valid_after_utc == authority.ca.not_valid_after_utc
+    assert authority.ca_expires == pki.expires(authority.ca)
+    with pytest.raises(pki.PkiError):
+        pki.expires(b"not a certificate")
 
 
 def test_signing_ignores_the_subject_asked_for_and_issues_client_auth_only(tmp_path: Path) -> None:
@@ -237,6 +286,81 @@ def test_the_identity_folder_is_written_read_and_checked(tmp_path: Path) -> None
     (folder / "sensor.json").write_text("{not json")
     with pytest.raises(identities.IdentityError, match="cannot be read"):
         identities.load(folder)
+
+
+def _renewal(authority: pki.Authority) -> tuple[bytes, str]:
+    key = pki.new_key()
+    return pki.key_pem(key), pki.certificate_pem(authority.sign(pki.make_csr(key, "sensor"), "sensor-a.plant-a"))
+
+
+def _sensor_folder(tmp_path: Path) -> tuple[pki.Authority, Identity]:
+    authority = pki.Authority(tmp_path / "ca", ["127.0.0.1"])
+    key, certificate = _renewal(authority)
+    identity = identities.save(tmp_path / "sensor", Enrolled(1, "sensor-a", "plant-a", certificate, authority.ca_pem),
+                               "127.0.0.1", 9000, key)
+    return authority, identity
+
+
+def test_a_renewed_pair_replaces_the_current_one_only_when_it_holds_together(tmp_path: Path) -> None:
+    authority, identity = _sensor_folder(tmp_path)
+    before = identity.cert_path.read_bytes()
+    assert identities.certificate_expires(identity) is not None
+    key, certificate = _renewal(authority)
+    identities.stage_renewal(identity, key, certificate)
+    assert identities.settle(identity)
+    assert identity.cert_path.read_text(encoding="ascii") == certificate and identity.key_path.read_bytes() == key
+    assert not identity.next_cert_path.exists() and not identity.next_key_path.exists()
+    assert identity.cert_path.read_bytes() != before
+    # A certificate for another key, or from another CA, is thrown away and the current pair stays.
+    other = pki.Authority(tmp_path / "other", ["127.0.0.1"])
+    for staged_key, staged in [(_renewal(authority)[0], certificate), _renewal(other)]:
+        identities.stage_renewal(identity, staged_key, staged)
+        assert not identities.settle(identity)
+        assert identity.cert_path.read_text(encoding="ascii") == certificate
+        assert not identity.next_cert_path.exists() and not identity.next_key_path.exists()
+    # Garbage staged is thrown away too.
+    identity.next_cert_path.write_text("not a certificate", encoding="ascii")
+    assert not identities.settle(identity) and not identity.next_cert_path.exists()
+
+
+def test_a_sensor_stopped_part_way_through_a_renewal_finishes_it_at_its_next_start(tmp_path: Path) -> None:
+    authority, identity = _sensor_folder(tmp_path)
+    key, certificate = _renewal(authority)
+    identities.stage_renewal(identity, key, certificate)
+    os.replace(identity.next_key_path, identity.key_path)  # stopped after the key moved, before the certificate
+    loaded = identities.load(identity.folder)
+    assert loaded.cert_path.read_text(encoding="ascii") == certificate and loaded.key_path.read_bytes() == key
+    # Stopped after writing only the key: the stray key is dropped, the current pair stays.
+    pki.write_private(identity.next_key_path, _renewal(authority)[0])
+    identities.load(identity.folder)
+    assert not identity.next_key_path.exists() and identity.key_path.read_bytes() == key
+
+
+def test_the_uplink_keeps_only_a_renewal_it_asked_for_and_that_holds_together(tmp_path: Path) -> None:
+    from pyscan.adapters.sensor.uplink import Uplink
+
+    authority, identity = _sensor_folder(tmp_path)
+    current = identity.cert_path.read_bytes()
+    lines: list[str] = []
+    uplink = Uplink(identity, None, None, source="test", log=lines.append)  # type: ignore[arg-type]
+
+    def answer(key: pki.PrivateKey | None, certificate: Any) -> str:
+        uplink._pending = key
+        uplink._renewed(sensor_link.renewed(certificate) if isinstance(certificate, str) else certificate)
+        return lines[-1]
+
+    key = pki.new_key()
+    signed = pki.certificate_pem(authority.sign(pki.make_csr(key, "sensor"), "sensor-a.plant-a"))
+    assert "did not ask for" in answer(None, signed)
+    assert "cannot be read" in answer(key, {"type": "renewed", "certificate": "nothing"})
+    assert "cannot be read" in answer(key, "-----BEGIN CERTIFICATE-----\ngarbage")
+    assert "does not hold together" in answer(pki.new_key(), signed)  # for another key
+    other = pki.Authority(tmp_path / "other", ["127.0.0.1"])
+    foreign = pki.certificate_pem(other.sign(pki.make_csr(key, "sensor"), "sensor-a.plant-a"))
+    assert "does not hold together" in answer(key, foreign)  # from another CA
+    assert identity.cert_path.read_bytes() == current
+    assert "Certificate renewed" in answer(key, signed)
+    assert identity.cert_path.read_text(encoding="ascii") == signed and uplink._pending is None
 
 
 def test_the_caches_survive_damage(tmp_path: Path) -> None:

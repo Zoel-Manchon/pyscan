@@ -49,6 +49,7 @@ from pyscan.application.scan_service import ScanService
 from pyscan.application.sweep_service import SweepService
 from pyscan.cli.banner import render as render_banner
 from pyscan.cli.cve import cve_app
+from pyscan.cli.data import data_app
 from pyscan.cli.sensor import DEFAULT_CONSOLE_PORT, sensor_app
 from pyscan.cli.users import users_app
 from pyscan.domain.inventory import Inventory, Known, known_from_json
@@ -552,6 +553,7 @@ app.add_typer(siem_app, name="siem")
 app.add_typer(sensor_app, name="sensor", rich_help_panel="Console")
 app.add_typer(users_app, name="users", rich_help_panel="Console")
 app.add_typer(cve_app, name="cve", rich_help_panel="Console")
+app.add_typer(data_app, name="data", rich_help_panel="Console")
 
 
 @siem_app.command("test")
@@ -727,6 +729,7 @@ def server(
     """
     try:
         from pyscan.server.config import Mode, default_data_dir, is_every_address, is_loopback
+        from pyscan.server.datalock import DataLock
         from pyscan.server.engine import Engine
         from pyscan.server.errors import EngineError
         from pyscan.server.runner import ServeError, bind, make_config, serve_forever
@@ -741,14 +744,20 @@ def server(
     if is_every_address(host) and not names:
         raise typer.BadParameter("Listening on every address needs --allow-host with the name browsers will use.")
     oidc = _oidc_config(oidc_issuer, oidc_client_id, oidc_client_secret_file, oidc_role, oidc_role_claim, oidc_label)
+    folder = data_dir or default_data_dir()
+    lock = DataLock(folder)
+    if not lock.acquire():
+        _fail(f"Another console is running on {folder}: stop it, or give this one its own --data-dir.")
+        return
     try:
         sock = bind(host, port)
         config = make_config(
-            sock, data_dir or default_data_dir(), mode=Mode.SERVER, bind_host=host, extra_hosts=names,
+            sock, folder, mode=Mode.SERVER, bind_host=host, extra_hosts=names,
             tls=tls_cert is not None, sensors=listen, sensor_address=sensor_address, oidc=oidc,
         )
         engine = Engine(config)
     except (ServeError, StoreError, EngineError) as exc:
+        lock.release()
         _fail(str(exc))
         return
     if not is_loopback(host) and tls_cert is None:
@@ -776,6 +785,7 @@ def server(
         pass  # Ctrl+C is how a served console is stopped, not an error
     finally:
         engine.close()
+        lock.release()
 
 
 @app.command(name="strategies")
