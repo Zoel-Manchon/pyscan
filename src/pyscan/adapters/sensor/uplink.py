@@ -72,7 +72,6 @@ class Controls(Protocol):
 
     def command(self, order: Command) -> str | None:
         """Carry out restart, filter, pause or resume; None when done, else why not, in one sentence."""
-        ...
 
 
 async def enroll(
