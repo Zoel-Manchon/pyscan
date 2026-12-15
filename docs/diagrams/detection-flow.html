@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>How detection flows</title>
+<link rel="stylesheet" href="diagram.css">
+<style>
+  .layout { display: grid; grid-template-columns: 150px 30px 150px 30px 206px 30px 128px 30px 144px; align-items: center; }
+  .col { display: flex; flex-direction: column; gap: 10px; }
+  .col.checks { gap: 12px; }
+  .heads { display: grid; grid-template-columns: 150px 30px 150px 30px 206px 30px 128px 30px 144px; margin-bottom: 12px; }
+  .heads div { font-family: var(--narrow); font-size: 14.5px; color: var(--steel); }
+  .decode .chips { margin-top: 8px; }
+  .alarm .tag { margin: 0 0 6px; }
+  .alarm h3 { margin-top: 2px; }
+  ol { margin: 5px 0 0 18px; font-family: var(--narrow); font-size: 14.5px; color: var(--steel); line-height: 1.35; }
+  .foot { margin-top: 18px; }
+</style>
+</head>
+<body>
+<div class="canvas">
+  <div class="heads">
+    <div>Traffic</div><div></div><div>Decoding</div><div></div><div>Three checks, side by side</div><div></div><div>Alarm</div><div></div><div>Response</div>
+  </div>
+  <div class="layout">
+    <div class="col">
+      <div class="plate" id="file"><h3>A capture</h3><p>pcap or pcapng, the Lab's included</p></div>
+      <div class="plate" id="live"><h3>A live interface</h3><p>The Rust core, AF_PACKET or scapy</p></div>
+    </div>
+    <div></div>
+    <div class="plate decode" id="decode">
+      <h3>Decode <span class="tag">pure</span></h3>
+      <p>Every byte treated as hostile; a broken frame is skipped</p>
+      <div class="chips"><span class="chip">Modbus</span><span class="chip">IEC-104</span><span class="chip">S7comm</span><span class="chip">DNP3</span><span class="chip">EtherNet/IP</span></div>
+    </div>
+    <div></div>
+    <div class="col checks">
+      <div class="plate" id="rules"><h3>Rules</h3>
+        <ol><li>Is the destination protected?</li><li>Is the source the HMI?</li><li>What does the message do?</li></ol>
+      </div>
+      <div class="plate" id="base"><h3>Learned baseline</h3><p>A new pair, or an operation this pair never did</p></div>
+      <div class="plate" id="inv"><h3>Passive inventory</h3><p>A new device, protocol or firmware</p></div>
+    </div>
+    <div></div>
+    <div class="plate alarm" id="alarm"><span class="tag alarm">&#9670; Critical</span><h3>One alarm</h3><p class="ink">Severity, the ATT&amp;CK technique, what to do next</p></div>
+    <div></div>
+    <div class="col">
+      <div class="plate" id="mon"><h3>Monitor</h3><p>Acknowledge, close, accept</p></div>
+      <div class="plate" id="task"><h3>A task</h3><p>Owner, due date</p></div>
+      <div class="plate" id="report"><h3>Report</h3><p>Markdown, ready to file</p></div>
+      <div class="plate" id="out"><h3>SIEM, webhooks</h3><p>As it happens</p></div>
+    </div>
+  </div>
+  <p class="note foot">A rule cannot tell that the engineering workstation has never written before; the baseline cannot tell that a Cold Restart is dangerous. Together they can. A sensor runs the same checks at its own site and sends the console its alarms.</p>
+</div>
+<script src="diagram.js"></script>
+<script>
+  diagram([
+    { from: "file", to: "decode", to_at: 0.4 },
+    { from: "live", to: "decode", to_at: 0.6 },
+    { from: "decode", to: "rules", at: 0.35 },
+    { from: "decode", to: "base", at: 0.5 },
+    { from: "decode", to: "inv", at: 0.65 },
+    { from: "rules", to: "alarm", kind: "alarm", to_at: 0.35 },
+    { from: "base", to: "alarm", kind: "alarm", to_at: 0.5 },
+    { from: "inv", to: "alarm", kind: "alarm", to_at: 0.65 },
+    { from: "alarm", to: "mon", at: 0.3 },
+    { from: "alarm", to: "task", at: 0.45 },
+    { from: "alarm", to: "report", at: 0.6 },
+    { from: "alarm", to: "out", at: 0.75 },
+  ]);
+</script>
+</body>
+</html>

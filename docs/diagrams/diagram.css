@@ -1,0 +1,88 @@
+/* The README's diagrams, in the console's own HMI language (server/static/console.css):
+   grey for everything normal, colour only for an attack or an alarm.
+   Each diagram renders twice, for GitHub's light and dark themes (render.cjs). */
+:root {
+  --ground: #F3F5F7;
+  --panel: #FFFFFF;
+  --raised: #E9EDF0;
+  --line: #C2C9D0;
+  --steel: #5A6570;
+  --ink: #1F2429;
+  --critical: #D2353B;
+  --critical-tint: #FBE9EA;
+  --font: "Bahnschrift", "DIN Alternate", "D-DIN", "Barlow", "Segoe UI", system-ui, sans-serif;
+  --narrow: "Bahnschrift SemiCondensed", "DIN Condensed", "Barlow Semi Condensed", var(--font);
+  --mono: "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace;
+}
+html[data-theme="dark"] {
+  --ground: #2A2F34;
+  --panel: #353B41;
+  --raised: #40474E;
+  --line: #5A636C;
+  --steel: #97A1AB;
+  --ink: #E4E7EA;
+  --critical: #E5484D;
+  --critical-tint: #4A2F33;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { background: transparent; }
+body { font-family: var(--font); color: var(--ink); width: 960px; }
+
+/* The image itself: a rounded panel, transparent outside its corners. */
+.canvas {
+  position: relative; width: 960px; padding: 28px 30px 26px;
+  background: var(--ground); border: 1px solid var(--line); border-radius: 10px;
+}
+.note { font-family: var(--narrow); font-size: 15px; color: var(--steel); line-height: 1.4; }
+
+/* A stage, a device, a module: a flat plate, like a faceplate on an HMI screen. */
+.plate {
+  position: relative; z-index: 1; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 4px; padding: 10px 13px 11px;
+}
+.plate h3 { font-size: 16.5px; font-weight: 600; line-height: 1.2; }
+.plate p { font-family: var(--narrow); font-size: 14.5px; color: var(--steel); line-height: 1.35; margin-top: 3px; }
+.plate p.ink { color: var(--ink); }
+.plate.strong { border: 2px solid var(--ink); }
+.plate.quiet { background: transparent; border-style: dashed; }
+.plate.alarm { border: 2px solid var(--critical); background: var(--critical-tint); }
+
+.mono { font-family: var(--mono); font-size: 13px; }
+.plate h3.mono { font-size: 14.5px; font-weight: 600; }
+
+/* A zone: a site, a level, a layer. Its name sits on its top edge. */
+.zone {
+  position: relative; border: 1px solid var(--line); border-radius: 6px; padding: 26px 12px 12px;
+}
+.zone > .name {
+  position: absolute; left: 12px; top: 6px; font-size: 14.5px; font-weight: 600; color: var(--ink);
+}
+.zone > .name span { font-family: var(--narrow); font-weight: 400; color: var(--steel); margin-left: 6px; }
+
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  position: relative; z-index: 1; display: inline-block; padding: 3px 8px; border: 1px solid var(--line);
+  border-radius: 3px; background: var(--raised); font-family: var(--narrow); font-size: 14px; color: var(--ink);
+  white-space: nowrap;
+}
+.chip.alarm { border-color: var(--critical); background: var(--critical-tint); }
+.chip.alarm::before { content: "\25C6"; color: var(--critical); margin-right: 5px; font-size: 11px; vertical-align: 1px; }
+.tag {
+  display: inline-block; font-family: var(--narrow); font-size: 13px; color: var(--steel);
+  border: 1px solid var(--line); border-radius: 3px; padding: 0 6px; margin-left: 6px; vertical-align: 2px;
+  font-weight: 400;
+}
+.tag.alarm { color: #fff; background: var(--critical); border-color: var(--critical); }
+
+/* Connectors, drawn by diagram.js from the plates' positions. */
+svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; overflow: visible; }
+svg.wires path { fill: none; stroke: var(--steel); stroke-width: 1.6; }
+svg.wires path.quiet { stroke-dasharray: 5 4; }
+svg.wires path.alarm { stroke: var(--critical); stroke-width: 2.2; stroke-dasharray: 7 5; }
+svg.wires marker path { stroke: none; }
+.wire-label {
+  position: absolute; z-index: 2; transform: translate(-50%, -50%); white-space: nowrap;
+  font-family: var(--narrow); font-size: 13.5px; color: var(--steel); background: var(--ground); padding: 0 5px;
+}
+.wire-label.alarm { color: var(--critical); }

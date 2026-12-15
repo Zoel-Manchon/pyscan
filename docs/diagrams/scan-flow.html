@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>How a scan flows</title>
+<link rel="stylesheet" href="diagram.css">
+<style>
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); column-gap: 42px; row-gap: 40px; }
+  .knobs p .mono { color: var(--ink); }
+  .foot { margin-top: 18px; }
+</style>
+</head>
+<body>
+<div class="canvas">
+  <div class="grid">
+    <div class="plate" id="input"><h3>CIDR or host</h3><p>10.10.30.0/24, plc.local, an IPv6 address</p></div>
+    <div class="plate" id="expand"><h3>Expand targets <span class="tag">pure</span></h3><p>Every address, in order</p></div>
+    <div class="plate" id="resolve"><h3>Resolve <span class="tag">I/O</span></h3><p>Async name lookup</p></div>
+    <div class="plate" id="discover"><h3>Discover <span class="tag">I/O</span></h3><p>TCP ping: which hosts answer</p></div>
+
+    <div class="plate quiet knobs"><h3>Three knobs</h3><p><span class="mono">--concurrency</span> probes in flight, <span class="mono">--max-rate</span> starts per second, <span class="mono">--retries</span></p></div>
+    <div class="plate" id="render"><h3>Render</h3><p>A table, JSON or CSV; a sweep joins the inventory</p></div>
+    <div class="plate" id="finger"><h3>Fingerprint <span class="tag">pure</span></h3><p>Banner to service, product and version</p></div>
+    <div class="plate" id="probe"><h3>Probe each port <span class="tag">I/O</span></h3><p>Capped and paced, one technique from the registry</p></div>
+
+    <div></div><div></div><div></div>
+    <div class="plate quiet" id="retry"><h3>Ask again</h3><p>A silent port is questioned before it is believed</p></div>
+  </div>
+  <p class="note foot">Probing is kept apart from identifying: the pure stages are tested in memory, and only the stages marked I/O touch the network.</p>
+</div>
+<script src="diagram.js"></script>
+<script>
+  diagram([
+    { from: "input", to: "expand" },
+    { from: "expand", to: "resolve" },
+    { from: "resolve", to: "discover" },
+    { from: "discover", to: "probe", out: "bottom", in: "top" },
+    { from: "probe", to: "finger", out: "left", in: "right" },
+    { from: "finger", to: "render", out: "left", in: "right" },
+    { from: "probe", to: "retry", out: "bottom", in: "top", at: 0.3, to_at: 0.3, kind: "quiet", label: "silent" },
+    { from: "retry", to: "probe", out: "top", in: "bottom", at: 0.7, to_at: 0.7, kind: "quiet" },
+  ]);
+</script>
+</body>
+</html>

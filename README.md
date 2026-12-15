@@ -12,7 +12,7 @@
 [![CI](https://github.com/Zoel-Manchon/pyscan/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Zoel-Manchon/pyscan/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Zoel-Manchon/pyscan/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/Zoel-Manchon/pyscan/actions/workflows/codeql.yml)
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11_|_3.12_|_3.13-3776AB?style=flat-square&logo=python&logoColor=white)
-![coverage](https://img.shields.io/badge/coverage-93%25-3FB950?style=flat-square)
+![coverage](https://img.shields.io/badge/coverage-94%25-3FB950?style=flat-square)
 ![mypy strict](https://img.shields.io/badge/mypy-strict-2A6DB0?style=flat-square)
 ![OT Modbus - IEC-104 - S7comm - DNP3 - EtherNet/IP](https://img.shields.io/badge/OT-Modbus_--_IEC--104_--_S7comm_--_DNP3_--_EtherNet%2FIP-E8B339?style=flat-square)
 ![license MIT](https://img.shields.io/badge/license-MIT-2A3340?style=flat-square)
@@ -22,9 +22,30 @@
 **A port scanner, an OT protocol identifier, a packet sniffer and an ICS
 detection engine — all hanging off one small hexagon.**
 
-https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
+https://github.com/user-attachments/assets/2a9a414e-2bf4-450c-bc8f-fa16d24e4219
 
-<p align="center"><sub>Narrated demo and automated test suite · 58 seconds</sub></p>
+<p align="center"><sub>Narrated demo on the running console, with captions · 4 min 43 s · lab traffic only</sub></p>
+
+<details>
+<summary>What the demo shows, and when</summary>
+
+| At | What |
+| --- | --- |
+| 0:30 | Where pyscan sits: sensors on SPAN ports, mutual TLS to the console, what leaves it |
+| 0:57 | From a frame to an alarm: five OT protocols, rules, a learned baseline, a passive inventory |
+| 1:31 | The Lab learns a normal shift: the communication matrix |
+| 1:54 | The attack is replayed: the alarm banner, ATT&CK for ICS on every alarm |
+| 2:17 | Deviations from the baseline, and accepting a planned change |
+| 2:40 | The passive inventory: role, vendor, firmware, and where each fact came from |
+| 2:57 | Advisories matched to the firmware the controllers reported |
+| 3:15 | A task from an alarm, and the incident report |
+| 3:32 | Alarms forwarded to a SIEM and a signed webhook |
+| 3:45 | Compliance evidence for IEC 62443-3-3 and NIS2 Article 21 |
+| 4:07 | Two sensors reporting, a remote command's two confirmations, two-factor, the verified audit chain |
+
+[How it was recorded](demo/README.md), and how to record it again after a change.
+
+</details>
 
 ---
 
@@ -36,7 +57,7 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 | **The one idea** | The engine never changes. A new scan technique is a new file and one `@register` line. A new output format is one interface. A whole second product — the IDS — is a new rule module over decoders that already existed. |
 | **Where the line is** | Probing (I/O) is kept apart from identifying (pure logic). The domain knows nothing about sockets, files, the terminal or Typer, so every rule and every codec is testable in memory. |
 | **Built with** | Python 3.11+ · asyncio · Typer · rich · Textual. The console adds FastAPI, uvicorn and pywebview, and ships as `pyscan.exe`. scapy is optional: the raw SYN scan, and live capture on Windows and macOS. So is a Rust capture core (`pyscan-capture`): libpcap on its own thread, with a kernel filter, on every OS. |
-| **Quality** | **972 tests** and 36 Rust tests, **94% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
+| **Quality** | **1040 tests** and 36 Rust tests, **94% coverage** (gated in CI, nothing excluded), `mypy --strict`, ruff, bandit, CodeQL and pip-audit on every push, across Linux, macOS and Windows. |
 | **OT posture** | Read-only, and meant for simulators. On live ICS gear the scan can *be* the incident. |
 | **Try it** | `pip install -e ".[desktop]"` then `pyscan desktop`, and follow the Lab screen. Or, in a terminal: `pyscan lab capture.pcap`, then `pyscan baseline learn capture-normal.pcap` and `pyscan monitor capture.pcap --baseline baseline.json` |
 
@@ -152,7 +173,7 @@ https://github.com/user-attachments/assets/ad3e4071-137c-411f-9e3b-ee4022adcc8b
 
 ```bash
 pip install -e ".[dev,tui]"     # or: make dev
-pytest -q                        # 972 tests (8 need the Rust core), 94% covered
+pytest -q                        # 1040 tests (8 need the Rust core), 94% covered
 ```
 
 ### The offline demo — no network, no privileges, sixty seconds
@@ -386,6 +407,13 @@ alarms by site.
 
 The CLI and the two TUIs stay as they are. The console is a third front end on
 the same core, not a replacement.
+
+Served to a team, with a sensor at each site, it fits together like this:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/png/deployment-dark.png">
+  <img src="docs/diagrams/png/deployment-light.png" width="960" alt="Two sites, a plant and a substation, each with a sensor on a SPAN port. At the plant an unknown station writes to a Modbus PLC, the one thing drawn in red. Both sensors connect out to the pyscan console over mutual TLS. Analysts use the console from a browser or pyscan.exe; advisory feeds are imported as files. The console sends alarms to a SIEM and to webhooks, the inventory to a CMDB, and evidence for IEC 62443-3-3 and NIS2.">
+</picture>
 
 ### Two ways to run it
 
@@ -1003,36 +1031,10 @@ a **scanner** and an **intrusion detector** — opposite ends of the same trade 
 turn out to need the same knowledge, and here they share it rather than each
 keeping their own copy.
 
-```mermaid
-flowchart LR
-    subgraph CODECS["domain · pure protocol codecs"]
-        MB["modbus.py<br/><i>MBAP framing<br/>function classes</i>"]
-        IEC["iec104.py<br/><i>APCI framing<br/>ASDU type ids</i>"]
-        S7["s7comm.py<br/><i>TPKT / COTP<br/>job functions</i>"]
-        DNP["dnp3.py<br/><i>link · transport · app<br/>CRC-checked</i>"]
-        ENIP["enip.py<br/><i>encapsulation<br/>CIP services</i>"]
-    end
-
-    subgraph RED["scanning · 'what is this device?'"]
-        ID["OT identification<br/>read-only probes"]
-    end
-
-    subgraph BLUE["detection · 'who is touching it?'"]
-        RULES["ot_detect.py<br/>baseline rules<br/>ATT&amp;CK mapping"]
-        LEARN["inventory.py · learned_baseline.py<br/>who is there, and what is normal"]
-    end
-
-    MB --> ID
-    IEC --> ID
-    S7 --> ID
-    ENIP --> ID
-    CODECS --> RULES
-    CODECS --> LEARN
-
-    style CODECS fill:#1f2937,stroke:#e8b339,color:#e5e7eb
-    style RED fill:#1f2937,stroke:#f87171,color:#e5e7eb
-    style BLUE fill:#1f2937,stroke:#60a5fa,color:#e5e7eb
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/png/two-products-dark.png">
+  <img src="docs/diagrams/png/two-products-light.png" width="960" alt="The protocol codecs in the middle: modbus.py, iec104.py, s7comm.py, dnp3.py, enip.py and ot_operations.py. Scanning on the left reads four of them for OT identification; detection on the right, ot_detect.py, inventory.py and learned_baseline.py, reads all of them.">
+</picture>
 
 `modbus.classify_function(0x05)` returns `WRITE` whether the caller is the
 scanner deciding what is safe to send, or the detector deciding whether to wake
@@ -1058,51 +1060,10 @@ Dependencies point **inward**. The domain knows nothing about sockets, files,
 the terminal or Typer. Adapters depend on the domain's interfaces, never the
 reverse — so anything on the outer ring is replaceable in isolation.
 
-```mermaid
-flowchart TB
-    CLI["<b>cli</b> · Typer · the composition root<br/>scan · sweep · sniff · monitor · baseline · lab"]
-
-    subgraph APP["application · orchestration, no I/O of its own"]
-        SCAN["ScanService<br/><i>concurrency · pacing · retries</i>"]
-        SWEEP["SweepService<br/><i>discover, then scan</i>"]
-        MON["MonitorService<br/><i>frames in, alerts out</i>"]
-        LRN["LearnService<br/><i>frames in, a matrix out</i>"]
-    end
-
-    subgraph DOMAIN["domain · pure core, no I/O, 95%+ covered"]
-        MODELS["<b>models</b> · targets · port_spec · well_known<br/>fingerprint · rate · syn · udp_probes · top_ports"]
-        CODECS["<b>protocol codecs</b><br/>modbus · iec104 · s7comm · dnp3 · enip · packet<br/>ot_ports · ot_operations"]
-        RULES["<b>ot_detect</b> · baseline rules + ATT&amp;CK<br/><b>inventory</b> · <b>learned_baseline</b> · oui<br/><b>ot_traffic</b> · synthetic plant, normal and attacked"]
-        PORTS["<b>ports.py</b> — the interfaces<br/>ScanStrategy · HostDiscovery<br/>ResultSink · NetworkSink"]
-    end
-
-    subgraph ADAPTERS["adapters · every byte of I/O"]
-        STRAT["<b>strategies</b> (registry)<br/>tcp_connect · syn · udp<br/>modbus · iec104 · s7comm · enip"]
-        DISC["<b>discovery</b><br/>tcp_ping"]
-        CAP["<b>capture</b><br/>pcap_reader · pcap_writer<br/>live_capture"]
-        OUT["<b>output</b><br/>table · json · csv · network_*<br/>packet_table · alert_console · baseline_table<br/>incident_report · siem · sniff_tui · monitor_tui"]
-    end
-
-    CLI --> SCAN & SWEEP & MON & LRN
-    SWEEP --> SCAN
-    SCAN --> PORTS
-    SWEEP --> PORTS
-    MON --> RULES
-    LRN --> RULES
-    RULES --> CODECS
-    STRAT -. implements .-> PORTS
-    DISC -. implements .-> PORTS
-    OUT -. implements .-> PORTS
-    STRAT --> CODECS
-    SCAN --> MODELS
-    CAP --> CODECS
-    CLI --> STRAT
-    CLI --> CAP
-
-    style DOMAIN fill:#111827,stroke:#3fb950,color:#e5e7eb
-    style APP fill:#111827,stroke:#e8b339,color:#e5e7eb
-    style ADAPTERS fill:#111827,stroke:#60a5fa,color:#e5e7eb
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/png/architecture-dark.png">
+  <img src="docs/diagrams/png/architecture-light.png" width="960" alt="Four layers. Front ends cli/ and server/ call application/: ScanService, SweepService, MonitorService, LearnService and SensorService, which call the pure domain/: scanning, protocol codecs, detection, sites and feeds, and ports.py. adapters/ (strategies, discovery, capture, sensor, output) use the codecs and implement ports.py. Every arrow points inward.">
+</picture>
 
 The rule that makes it work: **an arrow may never point outward from the domain.**
 `ot_detect.py` imports `modbus.py`; neither has ever heard of a socket. That is
@@ -1121,23 +1082,10 @@ console needs around them: storage, jobs, the API and its guard. Nothing in
 Probing (I/O) is separated from identifying (pure logic), so each stage is
 testable and replaceable on its own.
 
-```mermaid
-flowchart LR
-    A["CIDR or host"] --> B["expand_targets<br/><i>pure</i>"]
-    B --> C["resolve<br/><i>async getaddrinfo</i>"]
-    C --> D["discover<br/><i>TCP-ping</i>"]
-    D --> E["probe each port<br/><i>I/O · capped · paced</i>"]
-    E -->|silent| E2["retry<br/><i>--retries</i>"]
-    E2 --> E
-    E --> F["fingerprint<br/><i>pure</i>"]
-    F --> G["render<br/><i>table · JSON · CSV</i>"]
-
-    style B fill:#0f2a16,stroke:#3fb950,color:#e5e7eb
-    style F fill:#0f2a16,stroke:#3fb950,color:#e5e7eb
-    style E fill:#1e293b,stroke:#60a5fa,color:#e5e7eb
-    style C fill:#1e293b,stroke:#60a5fa,color:#e5e7eb
-    style D fill:#1e293b,stroke:#60a5fa,color:#e5e7eb
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/png/scan-flow-dark.png">
+  <img src="docs/diagrams/png/scan-flow-light.png" width="960" alt="CIDR or host, expand targets (pure), resolve (I/O), discover (I/O), probe each port (I/O, asked again if silent), fingerprint (pure), render as a table, JSON or CSV.">
+</picture>
 
 Three knobs govern how hard it pushes, and they compose:
 `--concurrency` (how many probes are in flight), `--max-rate` (how many start
@@ -1152,33 +1100,10 @@ The same pipeline runs whether the frames come off a wire or out of a file,
 which is the point: the code path used during an exercise is the one that was
 exercised against a capture.
 
-```mermaid
-flowchart LR
-    F1["capture file<br/><i>pcap / pcapng</i>"] --> DEC
-    F2["live interface<br/><i>Rust core (libpcap) · AF_PACKET · scapy</i>"] --> DEC
-    DEC["packet.decode<br/><i>pure</i>"] --> PAY["transport payload"]
-    PAY --> RULES
-    PAY --> INV["inventory<br/><i>who is there, what they are</i>"]
-    PAY --> WATCH["learned baseline<br/><i>is this pair, this operation, normal?</i>"]
-
-    subgraph RULES["ot_detect · pure rules"]
-        direction TB
-        R1["is the destination protected?"] --> R2["is the source the HMI?"]
-        R2 --> R3["what does this message DO?<br/><i>read · recon · write · program · control</i>"]
-    end
-
-    RULES --> SEV["severity + ATT&amp;CK + action"]
-    INV --> SEV
-    WATCH --> SEV
-    SEV --> O1["console"]
-    SEV --> O2["command-centre TUI"]
-    SEV --> O3["Markdown incident report"]
-
-    style DEC fill:#0f2a16,stroke:#3fb950,color:#e5e7eb
-    style RULES fill:#0f2a16,stroke:#3fb950,color:#e5e7eb
-    style INV fill:#0f2a16,stroke:#3fb950,color:#e5e7eb
-    style WATCH fill:#0f2a16,stroke:#3fb950,color:#e5e7eb
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/png/detection-flow-dark.png">
+  <img src="docs/diagrams/png/detection-flow-light.png" width="960" alt="A capture or a live interface goes to the pure decoder for Modbus, IEC-104, S7comm, DNP3 and EtherNet/IP, then to three checks side by side: the rules, the learned baseline and the passive inventory. Any of them raises one alarm with severity, ATT&amp;CK technique and next step, which goes to the monitor, a task, a report, and the SIEM and webhooks.">
+</picture>
 
 The three run on the same frames, side by side. The rules know what each
 protocol's messages do; the inventory and the baseline know what this site
@@ -1198,49 +1123,10 @@ that has never spoken to that PLC before is an incident.
 The Purdue model, and where each command belongs. The short version: **scan from
 above the line, listen from beside it.**
 
-```mermaid
-flowchart TB
-    subgraph L45["Level 4/5 · enterprise IT"]
-        ENT["business network"]
-    end
-
-    subgraph IDMZ["Industrial DMZ"]
-        JUMP["jump host / data historian<br/><b>the choke point</b>"]
-    end
-
-    subgraph L3["Level 3 · site operations"]
-        ENG["engineering workstation"]
-        SPAN["SPAN / mirror port"]
-    end
-
-    subgraph L2["Level 2 · supervisory"]
-        HMI["HMI / SCADA<br/><i>the only legitimate driver</i>"]
-    end
-
-    subgraph L01["Level 0/1 · process"]
-        PLC["PLC · Modbus 502"]
-        RTU["RTU · IEC-104 2404"]
-        S7["S7 CPU · 102"]
-        OUT["outstation · DNP3 20000"]
-        CLX["controller · EtherNet/IP 44818"]
-    end
-
-    ENT --> JUMP --> ENG
-    ENG --- SPAN
-    HMI --> PLC & RTU & S7 & OUT & CLX
-    SPAN -.mirrors.-> HMI
-
-    SWEEP(["<b>pyscan sweep --max-rate 5</b><br/>inventory, from L3"]) -.-> ENG
-    SCAN(["<b>pyscan scan --type modbus</b><br/>identification, read-only"]) -.-> ENG
-    MON(["<b>pyscan monitor --live</b><br/>passive detection"]) -.-> SPAN
-
-    style L01 fill:#2a1215,stroke:#f87171,color:#e5e7eb
-    style L2 fill:#2a2312,stroke:#e8b339,color:#e5e7eb
-    style IDMZ fill:#12242a,stroke:#60a5fa,color:#e5e7eb
-    style MON fill:#0f2a16,stroke:#3fb950,color:#e5e7eb
-    style SWEEP fill:#1e293b,stroke:#60a5fa,color:#e5e7eb
-    style SCAN fill:#1e293b,stroke:#60a5fa,color:#e5e7eb
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/png/purdue-dark.png">
+  <img src="docs/diagrams/png/purdue-light.png" width="960" alt="The Purdue levels from enterprise IT down to the process. pyscan sweep and pyscan scan run at Level 3; pyscan monitor or a sensor listens on a SPAN or TAP port that mirrors the process traffic, which the HMI at Level 2 reads and writes.">
+</picture>
 
 `monitor` is entirely passive — it reads a mirrored copy of traffic and never
 transmits, so it is the only one of the three that is safe to point at Level 0/1
@@ -1613,7 +1499,7 @@ Every push and pull request runs the full set:
 | --- | --- | --- |
 | Lint | ruff (`E,F,I,UP,B,SIM,C4`) | style, bug patterns, modern idiom |
 | Types | **mypy `--strict`** | the whole `src/` tree, no escapes |
-| Tests | pytest · cargo test | **972 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13; 36 Rust tests for the capture core |
+| Tests | pytest · cargo test | **1040 tests**, Linux · macOS · Windows, Python 3.11 / 3.12 / 3.13; 36 Rust tests for the capture core |
 | Coverage | pytest-cov | **94%**, gated — the build fails below 85% |
 | Static analysis | bandit | insecure API use |
 | Semantic analysis | CodeQL | injection and taint flow, weekly as well as per-push |

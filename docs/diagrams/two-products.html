@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Two products, one core</title>
+<link rel="stylesheet" href="diagram.css">
+<style>
+  .layout { display: grid; grid-template-columns: 246px 72px 262px 72px 246px; align-items: center; }
+  .stack { display: flex; flex-direction: column; gap: 10px; }
+  .codecs .stack { gap: 8px; }
+  .codecs .plate { padding: 7px 11px 8px; }
+  .codecs .plate p { margin-top: 1px; }
+  .codecs .plate.scale { margin-top: 6px; }
+  .foot { margin-top: 18px; display: flex; gap: 14px; align-items: baseline; }
+  .foot code { font-family: var(--mono); font-size: 13.5px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 3px; padding: 2px 7px; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="canvas">
+  <div class="layout">
+    <div class="zone">
+      <div class="name">Scanning <span>what is this device?</span></div>
+      <div class="stack">
+        <div class="plate" id="ident"><h3>OT identification</h3><p>Read-only probes: vendor, product, firmware, from the protocol itself</p></div>
+        <div class="plate"><h3>Port scan and sweep</h3><p>TCP connect, SYN and UDP, paced; CIDR sweeps with discovery</p></div>
+      </div>
+    </div>
+    <div></div>
+    <div class="zone codecs" id="codecs">
+      <div class="name">Protocol codecs <span>pure, no I/O</span></div>
+      <div class="stack">
+        <div class="plate" id="mb"><h3 class="mono">modbus.py</h3><p>MBAP framing, function classes</p></div>
+        <div class="plate" id="iec"><h3 class="mono">iec104.py</h3><p>APCI framing, ASDU type ids</p></div>
+        <div class="plate" id="s7"><h3 class="mono">s7comm.py</h3><p>TPKT and COTP, jobs, SZL identity</p></div>
+        <div class="plate" id="dnp"><h3 class="mono">dnp3.py</h3><p>Link, transport, application, with CRCs</p></div>
+        <div class="plate" id="enip"><h3 class="mono">enip.py</h3><p>Encapsulation, CIP services</p></div>
+        <div class="plate scale"><h3 class="mono">ot_operations.py</h3><p>Every protocol on one scale: read, write, program, mode change, diagnostics</p></div>
+      </div>
+    </div>
+    <div></div>
+    <div class="zone">
+      <div class="name">Detection <span>who is touching it?</span></div>
+      <div class="stack">
+        <div class="plate" id="rules"><h3 class="mono">ot_detect.py</h3><p>The rules, each mapped to ATT&amp;CK for ICS</p></div>
+        <div class="plate" id="inv"><h3 class="mono">inventory.py</h3><p>Who is there, and what each device is</p></div>
+        <div class="plate" id="base"><h3 class="mono">learned_baseline.py</h3><p>What normal is: who talks to whom, and how</p></div>
+      </div>
+    </div>
+  </div>
+  <div class="foot">
+    <code>classify_function(0x05) is FunctionClass.WRITE</code>
+    <p class="note">One definition of a Modbus write: the scanner reads it to decide what is safe to send, the detector to decide whether to wake somebody up.</p>
+  </div>
+</div>
+<script src="diagram.js"></script>
+<script>
+  diagram([
+    { from: "mb", to: "ident", out: "left", in: "right", to_at: 0.3 },
+    { from: "iec", to: "ident", out: "left", in: "right", to_at: 0.45 },
+    { from: "s7", to: "ident", out: "left", in: "right", to_at: 0.6 },
+    { from: "enip", to: "ident", out: "left", in: "right", to_at: 0.75 },
+    { from: "codecs", to: "rules", at: 0.3 },
+    { from: "codecs", to: "inv", at: 0.5 },
+    { from: "codecs", to: "base", at: 0.7 },
+  ]);
+</script>
+</body>
+</html>
