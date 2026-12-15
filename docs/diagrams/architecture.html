@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Architecture</title>
+<link rel="stylesheet" href="diagram.css">
+<style>
+  .rows { display: flex; flex-direction: column; gap: 44px; }
+  .row { display: grid; gap: 8px; }
+  .two { grid-template-columns: 1fr 1fr; }
+  .five { grid-template-columns: repeat(5, 1fr); }
+  .zone.core { border: 2px solid var(--ink); }
+  .plate .mods { font-family: var(--mono); font-size: 12.5px; color: var(--steel); line-height: 1.45; margin-top: 4px; }
+  .plate.ports { border: 2px solid var(--ink); }
+  .foot { margin-top: 16px; }
+</style>
+</head>
+<body>
+<div class="canvas">
+  <div class="rows">
+    <div class="zone" id="front">
+      <div class="name">Front ends <span>they choose the adapters and call the services</span></div>
+      <div class="row two">
+        <div class="plate"><h3 class="mono">cli/</h3><p>Typer: scan, sweep, sniff, monitor, baseline, lab, siem, desktop, server, sensor, users, cve, data</p></div>
+        <div class="plate"><h3 class="mono">server/</h3><p>The console: the API and its guard, accounts, sensors, storage, jobs, the audit log</p></div>
+      </div>
+    </div>
+
+    <div class="zone" id="app">
+      <div class="name">application/ <span>orchestration, no I/O of its own</span></div>
+      <div class="row five">
+        <div class="plate"><h3>ScanService</h3><p>Concurrency, pacing, retries</p></div>
+        <div class="plate"><h3>SweepService</h3><p>Discover, then scan</p></div>
+        <div class="plate"><h3>MonitorService</h3><p>Frames in, alarms out</p></div>
+        <div class="plate"><h3>LearnService</h3><p>Frames in, a matrix out</p></div>
+        <div class="plate"><h3>SensorService</h3><p>A sensor's capture loop</p></div>
+      </div>
+    </div>
+
+    <div class="zone core" id="domain">
+      <div class="name">domain/ <span>the pure core: no sockets, files or screens</span></div>
+      <div class="row five">
+        <div class="plate"><h3>Scanning</h3><div class="mods">targets port_spec fingerprint rate syn udp_probes</div></div>
+        <div class="plate"><h3>Protocol codecs</h3><div class="mods">packet modbus iec104 s7comm dnp3 enip ot_operations</div></div>
+        <div class="plate"><h3>Detection</h3><div class="mods">ot_detect attack_ics inventory learned_baseline oui</div></div>
+        <div class="plate"><h3>Sites and feeds</h3><div class="mods">sensor_link vulns ot_traffic</div></div>
+        <div class="plate ports" id="ports"><h3 class="mono">ports.py</h3><p class="ink">The interfaces: ScanStrategy, HostDiscovery, ResultSink, NetworkSink</p></div>
+      </div>
+    </div>
+
+    <div class="zone" id="adapters">
+      <div class="name">adapters/ <span>every byte of I/O</span></div>
+      <div class="row five">
+        <div class="plate"><h3>strategies</h3><p>tcp_connect, syn, udp and the four OT probes, each one <span class="mono">@register</span> line</p></div>
+        <div class="plate"><h3>discovery</h3><p>TCP ping</p></div>
+        <div class="plate"><h3>capture</h3><p>pcap and pcapng, live capture, the optional Rust core</p></div>
+        <div class="plate"><h3>sensor</h3><p>The console's CA, mutual TLS, the spool, the uplink</p></div>
+        <div class="plate"><h3>output</h3><p>Tables, JSON, CSV, SIEM, reports, the TUIs</p></div>
+      </div>
+    </div>
+  </div>
+  <p class="note foot">Every arrow points inward. The domain has never heard of a socket, which is why every rule and every codec is tested in memory, without a PLC.</p>
+</div>
+<script src="diagram.js"></script>
+<script>
+  diagram([
+    { from: "front", to: "app", out: "bottom", in: "top", at: 0.25, to_at: 0.25 },
+    { from: "front", to: "app", out: "bottom", in: "top", at: 0.75, to_at: 0.75 },
+    { from: "app", to: "domain", out: "bottom", in: "top", at: 0.5, to_at: 0.5, label: "calls" },
+    { from: "adapters", to: "domain", out: "top", in: "bottom", at: 0.3, to_at: 0.3, label: "uses the codecs" },
+    { from: "adapters", to: "ports", out: "top", in: "bottom", at: 0.9, kind: "quiet", label: "implements" },
+  ]);
+</script>
+</body>
+</html>

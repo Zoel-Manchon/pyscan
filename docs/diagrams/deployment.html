@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Where pyscan sits</title>
+<link rel="stylesheet" href="diagram.css">
+<style>
+  .layout { display: grid; grid-template-columns: 318px 76px 262px 56px 186px; column-gap: 0; align-items: center; }
+  .sites, .middle, .outs { display: flex; flex-direction: column; }
+  .sites { gap: 16px; }
+  .middle { gap: 30px; }
+  .outs { gap: 12px; }
+  .zone .chips { width: 158px; }
+  .zone .inner { display: flex; gap: 28px; align-items: center; justify-content: space-between; }
+  .zone .plate { width: 108px; }
+  .console ul { list-style: none; margin-top: 8px; }
+  .console li { font-family: var(--narrow); font-size: 14.5px; line-height: 1.3; padding: 6px 0; border-top: 1px solid var(--line); color: var(--steel); }
+  .console li b { font-family: var(--font); font-weight: 600; color: var(--ink); }
+  .foot { margin-top: 18px; }
+</style>
+</head>
+<body>
+<div class="canvas">
+  <div class="layout">
+    <div class="sites">
+      <div class="zone">
+        <div class="name">Site A <span>a plant's control network</span></div>
+        <div class="inner">
+          <div class="chips" id="a-net">
+            <span class="chip">HMI</span>
+            <span class="chip">Engineering workstation</span>
+            <span class="chip" id="plc">Modbus PLC</span>
+            <span class="chip">EtherNet/IP controller</span>
+            <span class="chip alarm" id="rogue">Unknown station</span>
+          </div>
+          <div class="plate" id="sensor-a"><h3>Sensor</h3><p>On a SPAN port. It only listens.</p></div>
+        </div>
+      </div>
+      <div class="zone">
+        <div class="name">Site B <span>a substation</span></div>
+        <div class="inner">
+          <div class="chips" id="b-net">
+            <span class="chip">IEC-104 RTU</span>
+            <span class="chip">S7 CPU</span>
+            <span class="chip">DNP3 outstation</span>
+          </div>
+          <div class="plate" id="sensor-b"><h3>Sensor</h3><p>Same software, its own key.</p></div>
+        </div>
+      </div>
+    </div>
+
+    <div></div>
+    <div class="middle">
+      <div class="plate" id="analysts"><h3>Analysts</h3><p>In a browser or in pyscan.exe. Roles, single sign-on, two-factor.</p></div>
+      <div class="plate strong console" id="console">
+        <h3>pyscan console</h3>
+        <ul>
+          <li><b>Detection</b> on every site: rules, a learned baseline, a passive inventory</li>
+          <li><b>Alarms</b>, tasks and incident reports</li>
+          <li><b>Sensors</b>: enrollment, health, remote commands</li>
+          <li><b>Its own captures</b>: files and a local interface</li>
+          <li><b>An audit log</b> with a hash chain, backups, retention</li>
+        </ul>
+      </div>
+      <div class="plate quiet" id="feeds"><h3>Advisory feeds</h3><p>NVD and CISA KEV, imported as files. Nothing is fetched.</p></div>
+    </div>
+
+    <div></div>
+    <div class="outs">
+      <div class="plate" id="siem"><h3>SIEM</h3><p>CEF or JSON over syslog, as alarms happen</p></div>
+      <div class="plate" id="hooks"><h3>Webhooks</h3><p>Signed, retried, dead letters kept</p></div>
+      <div class="plate" id="cmdb"><h3>CMDB</h3><p>The inventory as CSV or JSON</p></div>
+      <div class="plate" id="comp"><h3>Compliance</h3><p>Evidence for IEC 62443-3-3 and NIS2 Article 21</p></div>
+    </div>
+  </div>
+  <p class="note foot">Each sensor reads a mirror of its site's traffic and connects out to the console: nothing reaches into a site. Red is what raises an alarm.</p>
+</div>
+<script src="diagram.js"></script>
+<script>
+  diagram([
+    { from: "rogue", to: "plc", kind: "alarm", out: "right", in: "right", pull: 34 },
+    { from: "a-net", to: "sensor-a", kind: "quiet" },
+    { from: "b-net", to: "sensor-b", kind: "quiet" },
+    { from: "sensor-a", to: "console", label: "mutual TLS", to_at: 0.35 },
+    { from: "sensor-b", to: "console", label: "mutual TLS", to_at: 0.7 },
+    { from: "analysts", to: "console", out: "bottom", in: "top" },
+    { from: "feeds", to: "console", out: "top", in: "bottom" },
+    { from: "console", to: "siem", at: 0.2 },
+    { from: "console", to: "hooks", at: 0.4 },
+    { from: "console", to: "cmdb", at: 0.6 },
+    { from: "console", to: "comp", at: 0.8 },
+  ]);
+</script>
+</body>
+</html>

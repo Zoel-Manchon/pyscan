@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Where it sits on an OT network</title>
+<link rel="stylesheet" href="diagram.css">
+<style>
+  .levels { display: flex; flex-direction: column; gap: 18px; }
+  .zone { padding-top: 30px; }
+  .zone .chips { gap: 8px; }
+  .zone.process { border: 2px solid var(--ink); }
+  .l3 { display: grid; grid-template-columns: 1fr 1fr; column-gap: 26px; }
+  .group { display: flex; flex-direction: column; gap: 10px; }
+  .group.listen { flex-direction: row; align-items: center; gap: 40px; }
+  .group.listen .plate { flex: 1; }
+  h3.mono { font-size: 13.5px; white-space: nowrap; }
+  .foot { margin-top: 18px; }
+</style>
+</head>
+<body>
+<div class="canvas">
+  <div class="levels">
+    <div class="zone"><div class="name">Levels 4 and 5 <span>enterprise IT</span></div>
+      <div class="chips"><span class="chip">Business network</span></div></div>
+    <div class="zone"><div class="name">Industrial DMZ <span>the choke point between IT and the plant</span></div>
+      <div class="chips"><span class="chip">Jump host</span><span class="chip">Data historian</span></div></div>
+
+    <div class="zone"><div class="name">Level 3 <span>site operations: where pyscan transmits, if it transmits at all</span></div>
+      <div class="l3">
+        <div class="group">
+          <div class="plate" id="sweep"><h3 class="mono">pyscan sweep --max-rate 5</h3><p>From the engineering workstation: an inventory, throttled</p></div>
+          <div class="plate" id="scan"><h3 class="mono">pyscan scan --type modbus</h3><p>Identification, read-only</p></div>
+        </div>
+        <div class="group listen">
+          <span class="chip" id="span">SPAN or TAP port</span>
+          <div class="plate strong" id="monitor"><h3 class="mono">pyscan monitor --live</h3><p>Or a sensor. It never transmits, so it is the one safe beside the process in production.</p></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="zone"><div class="name">Level 2 <span>supervisory</span></div>
+      <div class="chips"><span class="chip" id="hmi">HMI and SCADA, the only legitimate driver</span></div></div>
+    <div class="zone process" id="l01"><div class="name">Levels 0 and 1 <span>the process</span></div>
+      <div class="chips">
+        <span class="chip">Modbus PLC, 502</span><span class="chip">IEC-104 RTU, 2404</span><span class="chip">S7 CPU, 102</span>
+        <span class="chip">DNP3 outstation, 20000</span><span class="chip">EtherNet/IP controller, 44818</span>
+      </div></div>
+  </div>
+  <p class="note foot">Scan from above the line, listen from beside it, and only touch equipment you are authorised to. Learn the baseline first: which station is the HMI is answered by watching, not by scanning.</p>
+</div>
+<script src="diagram.js"></script>
+<script>
+  diagram([
+    { from: "hmi", to: "l01", out: "bottom", in: "top", at: 0.5, to_at: 0.17, label: "reads and writes" },
+    { from: "l01", to: "span", out: "top", in: "bottom", at: 0.6, kind: "quiet", label: "mirrored", label_at: 0.45 },
+    { from: "span", to: "monitor", label: "listens" },
+  ]);
+</script>
+</body>
+</html>
